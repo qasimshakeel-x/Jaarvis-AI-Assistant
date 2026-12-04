@@ -1,0 +1,14 @@
+2026-11-28T18:23:01.3812681+05:00 START C:\Users\Qasim Shakeel\AppData\Local\pip\Cache -> D:\jarvis-moved\pip-cache
+2026-11-28T18:23:23.9632037+05:00 OK junction C:\Users\Qasim Shakeel\AppData\Local\pip\Cache -> D:\jarvis-moved\pip-cache
+2026-11-28T18:23:23.9927607+05:00 START C:\Users\Qasim Shakeel\AppData\Local\npm-cache -> D:\jarvis-moved\npm-cache
+2026-11-28T18:24:11.2082382+05:00 OK junction C:\Users\Qasim Shakeel\AppData\Local\npm-cache -> D:\jarvis-moved\npm-cache
+2026-11-28T18:24:11.2235656+05:00 START C:\Users\Qasim Shakeel\.cache -> D:\jarvis-moved\dot-cache
+2026-11-28T18:24:17.8467176+05:00 FAIL source still present C:\Users\Qasim Shakeel\.cache
+2026-11-28T18:24:17.8690968+05:00 START C:\Users\Qasim Shakeel\.vscode\extensions -> D:\jarvis-moved\vscode-extensions
+2026-11-28T18:26:32.4853328+05:00 OK junction C:\Users\Qasim Shakeel\.vscode\extensions -> D:\jarvis-moved\vscode-extensions
+2026-11-28T18:26:32.5181519+05:00 START C:\Users\Qasim Shakeel\AppData\Local\Programs\Python -> D:\jarvis-moved\python
+2026-11-28T18:27:16.0030336+05:00 OK junction C:\Users\Qasim Shakeel\AppData\Local\Programs\Python -> D:\jarvis-moved\python
+2026-11-28T18:27:16.0352467+05:00 DONE
+2026-11-28T18:29:19.5440642+05:00 START C:\Users\Qasim Shakeel\AppData\Roaming\npm -> D:\jarvis-moved\npm-global
+2026-11-28T18:29:32.6641443+05:00 robocopy code=1
+2026-11-28T18:29:33.0512866+05:00 FAIL source still present C:\Users\Qasim Shakeel\AppData\Roaming\npm

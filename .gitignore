@@ -1,0 +1,16 @@
+# API keys — never commit these
+keys.ps1
+add-key.ps1.local
+
+# Generated / runtime state
+frontend/node_modules/
+frontend/dist/
+backend/.env
+backend/.env.*
+!backend/.env.example
+db/workspace-data/chrome-profile/
+db/workspace-data/shots/
+*.sqlite3
+*.sqlite3-*
+temp/
+*.log

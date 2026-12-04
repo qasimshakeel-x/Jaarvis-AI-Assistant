@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JARVIS — Control</title>
+  <style>
+    :root { color-scheme: dark; --a:#27e0d0; --bg:#050a10; --card:#0d1824; --line:#1e3a46; }
+    * { box-sizing:border-box }
+    body { margin:0; min-height:100vh; background:radial-gradient(circle at 50% -10%,#0d2b35,var(--bg) 60%);
+           color:#d7f7f2; font:15px/1.5 "Segoe UI",system-ui,sans-serif; padding:28px 18px }
+    .wrap { max-width:920px; margin:auto }
+    h1 { margin:0 0 4px; font-size:24px; letter-spacing:.22em; color:var(--a); font-weight:600 }
+    .sub { color:#7fa6a6; margin-bottom:22px; font-size:13px }
+    .note { border:1px solid #5b4520; background:#241c0d; color:#f3d9a0; padding:11px 14px;
+            border-radius:10px; margin-bottom:20px; font-size:13px }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin-bottom:24px }
+    a.card { display:block; text-decoration:none; color:inherit; background:var(--card); border:1px solid var(--line);
+             border-radius:12px; padding:16px; transition:.2s }
+    a.card:hover { border-color:var(--a); transform:translateY(-2px) }
+    .card b { color:var(--a); font-size:15px }
+    .card span { display:block; color:#89a8ad; font-size:12px; margin-top:5px; word-break:break-all }
+    .box { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px }
+    .box h2 { margin:0 0 12px; font-size:16px; color:var(--a) }
+    .row { display:flex; gap:10px }
+    input { flex:1; min-width:0; background:#06121a; border:1px solid var(--line); color:#eafffb;
+            border-radius:8px; padding:11px 13px; font:inherit; outline:none }
+    input:focus { border-color:var(--a) }
+    button { background:var(--a); color:#041014; border:0; border-radius:8px; padding:0 20px;
+             font:600 14px "Segoe UI"; cursor:pointer }
+    button:disabled { opacity:.45; cursor:not-allowed }
+    #reply { margin-top:14px; min-height:52px; white-space:pre-wrap; color:#cdeee9 }
+    #status { margin-top:10px; font-size:12px; color:#6f9297 }
+    .err { color:#ff9a8a }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>J.A.R.V.I.S</h1>
+    <div class="sub">One link for everything · local machine only</div>
+
+    <div class="note" id="micNote">
+      Mic input device nahi mila (sirf speakers hain). Neeche type karke bhi JARVIS ko command de sakte hain.
+    </div>
+
+    <div class="grid">
+      <a class="card" href="http://localhost:5173" target="_blank" rel="noopener">
+        <b>01 · HUD / Voice UI</b><span>http://localhost:5173</span>
+      </a>
+      <a class="card" href="http://localhost:8787/health" target="_blank" rel="noopener">
+        <b>02 · Brain Health</b><span>http://localhost:8787/health</span>
+      </a>
+      <a class="card" href="http://127.0.0.1:9222/json/list" target="_blank" rel="noopener">
+        <b>03 · Browser Tabs (CDP)</b><span>http://127.0.0.1:9222/json/list</span>
+      </a>
+    </div>
+
+    <div class="box">
+      <h2>Type a command (no mic needed)</h2>
+      <div class="row">
+        <input id="cmd" placeholder="e.g. web archive kholo / time kya hai / VS Code open karo" autocomplete="off" />
+        <button id="send">Send</button>
+      </div>
+      <div id="reply">Ready.</div>
+      <div id="status">Connecting…</div>
+      <audio id="voice"></audio>
+    </div>
+  </div>
+
+  <script>
+    const cmd = document.getElementById('cmd')
+    const send = document.getElementById('send')
+    const reply = document.getElementById('reply')
+    const status = document.getElementById('status')
+    const audio = document.getElementById('voice')
+    let ws = null, pending = null, doneText = ''
+
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      ws = new WebSocket(`${proto}//${location.hostname}:8787/ws`)
+      ws.onopen = () => { status.textContent = 'Connected to JARVIS brain.'; status.className = '' }
+      ws.onclose = () => { status.textContent = 'Bridge offline — run start-jarvis.ps1'; status.className = 'err'; setTimeout(connect, 3000) }
+      ws.onerror = () => ws.close()
+      ws.onmessage = (ev) => {
+        let m
+        try { m = JSON.parse(ev.data) } catch { return }
+        if (m.type === 'text') { doneText += m.delta ?? ''; reply.textContent = doneText }
+        if (m.type === 'error') { reply.textContent += `\n[${m.message}]` }
+        if (m.type === 'done' && pending) {
+          const text = doneText.trim()
+          pending = null
+          send.disabled = false
+          status.textContent = 'Done.'
+          if (text) {
+            fetch(`http://${location.hostname}:8787/tts?text=${encodeURIComponent(text)}`)
+              .then((r) => r.ok ? r.blob() : Promise.reject(new Error('tts failed')))
+              .then((b) => { audio.src = URL.createObjectURL(b); audio.play().catch(() => {}) })
+              .catch(() => {})
+          }
+        }
+      }
+    }
+    connect()
+
+    function ask() {
+      const text = cmd.value.trim()
+      if (!text || pending || !ws || ws.readyState !== 1) return
+      pending = text
+      doneText = ''
+      reply.textContent = 'Working…'
+      send.disabled = true
+      cmd.value = ''
+      ws.send(JSON.stringify({ type: 'ask', id: `c-${Date.now()}`, text }))
+    }
+    send.addEventListener('click', ask)
+    cmd.addEventListener('keydown', (e) => { if (e.key === 'Enter') ask() })
+  </script>
+</body>
+</html>
