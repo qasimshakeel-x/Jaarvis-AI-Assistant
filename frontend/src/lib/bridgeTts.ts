@@ -1,11 +1,11 @@
 /**
  * Speech output path.
  *
- * The bridge renders each sentence with a free Microsoft neural voice (a calm
- * British male for English, an Urdu male for Urdu script) and falls back to the
- * local Windows SAPI voice when offline. Urdu questions are always answered in
- * Urdu script so that voice reads them properly. Rendered clips are cached and
- * generated with a small parallel pool, so replies start quickly.
+ * The bridge renders each sentence with the free Microsoft Edge neural voice
+ * (a calm British male for English, an Urdu male for Urdu script) and falls
+ * back to the local Windows SAPI voice when offline. Urdu questions are always
+ * answered in Urdu script so that voice reads them properly. Rendered clips are
+ * cached and generated with a small parallel pool, so replies start quickly.
  */
 
 import { BRIDGE_HTTP_URL } from '../config'

@@ -2,6 +2,7 @@ import { Component, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import { FaceAuthGate } from './ui/FaceAuthGate'
 
 /** A render error should not leave a black screen with no way back. */
 class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -29,6 +30,8 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
 // steals the audio stream from the first.
 createRoot(document.getElementById('root')!).render(
   <Boundary>
-    <App />
+    <FaceAuthGate>
+      <App />
+    </FaceAuthGate>
   </Boundary>,
 )

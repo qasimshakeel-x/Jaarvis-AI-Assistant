@@ -6,6 +6,7 @@ import asyncio
 import base64
 import ctypes
 import html
+import ipaddress
 import json
 import math
 import os
@@ -32,12 +33,17 @@ from .task_memory import (
     add_intent_is_explicit,
     completion_is_explicit,
 )
-from .skill_memory import (
-    AUTO_LEARN_TOOLS,
-    META_TOOLS,
-    SkillStore,
-    render_args,
-)
+from .skill_memory import SkillStore, render_args
+from .office_tools import read_docx, read_pptx, write_docx, write_pptx
+from .mail_tools import inbox_mail, mail_configured, read_mail, send_mail
+from .research_tools import research
+try:  # Face auth is optional: a missing OpenCV must never stop the bridge.
+    from .face_auth import FACE_COOKIE_NAME, FaceAuth
+    FACE_IMPORT_ERROR = ""
+except Exception as _face_exc:  # pragma: no cover - depends on the machine
+    FACE_COOKIE_NAME = "jarvis_face_session"
+    FaceAuth = None  # type: ignore[assignment]
+    FACE_IMPORT_ERROR = str(_face_exc)
 
 
 def load_env_file(path: Path) -> None:
@@ -82,6 +88,11 @@ DB_PATH = Path(
 TASKS = TaskStore(DB_PATH)
 MEMORIES = MemoryStore(DB_PATH)
 SKILLS = SkillStore(DB_PATH)
+try:  # Give a fresh install a few ready-made skills to run immediately.
+    SKILLS.seed_defaults()
+except Exception as _seed_exc:  # pragma: no cover - defensive
+    print(f"[jarvis] skill seeding skipped: {_seed_exc}")
+FACE_AUTH = FaceAuth(DB_PATH) if FaceAuth is not None else None
 HOST = os.environ.get("JARVIS_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("JARVIS_BRIDGE_PORT", "8787"))
 FULL_OS = os.environ.get("JARVIS_ALLOW_FULL_OS", "1") != "0"
@@ -350,7 +361,7 @@ TOOLS = [
     _tool("excel", "Read or edit .xlsx spreadsheets.", {"action": _property("string", enum=["write", "read", "create_sheet", "new_workbook"]), "path": _property("string"), "sheet": _property("string"), "cell": _property("string"), "value": _property("string"), "values": _property("array", items={"type": "array", "items": {}})}, ["action", "path"]),
     _tool("disk_migrate", "Scan, move, monitor or roll back safe programming-folder migrations from C: to D:. Moving requires approval.", {"action": _property("string", enum=["scan", "move", "monitor", "rollback"]), "path": _property("string"), "target": _property("string")}, ["action"]),
     _tool("browser", "Control Chrome through CDP. Search, type, click, and navigate in the selected existing tab. Set submit=false to only type into a search field without pressing Enter. Create a new tab only when explicitly asked. Closing without a match targets the active browser tab; the JARVIS interface is protected.", {"action": _property("string", enum=["tabs", "navigate", "new_tab", "search", "click", "type", "press", "scroll", "text", "screenshot", "close_tab"]), "url": _property("string"), "match": _property("string"), "selector": _property("string"), "text": _property("string"), "submit": _property("boolean", "Set false to type text into the search field without submitting it."), "key": _property("string"), "amount": _property("number")}, ["action"]),
-    _tool("desktop", "Control Windows desktop using clicks, typing, hotkeys and screenshots.", {"action": _property("string", enum=["click", "type", "hotkey", "screenshot", "find_click"]), "x": _property("number"), "y": _property("number"), "text": _property("string"), "keys": _property("string")}, ["action"]),
+    _tool("desktop", "Control Windows desktop: click/type/hotkeys/screenshots, find/click UI elements, list/focus/show/minimize/maximize/close windows, or show desktop. Use show_window to bring one app to front and minimize others. Use title/process to target a window.", {"action": _property("string", enum=["click", "type", "hotkey", "screenshot", "find_click", "windows", "focus_window", "show_window", "minimize_window", "maximize_window", "close_window", "show_desktop", "minimize_others"]), "x": _property("number"), "y": _property("number"), "text": _property("string"), "keys": _property("string"), "title": _property("string"), "process": _property("string")}, ["action"]),
     _tool("task_add", "Remember a task only when the user explicitly asks you to remember/add it. Use ISO 8601 for due_at.", {"title": _property("string"), "notes": _property("string"), "due_at": _property("string"), "priority": _property("string", enum=["low", "normal", "high"])}, ["title"]),
     _tool("task_list", "Retrieve active tasks from persistent local memory. Use query to find a task.", {"query": _property("string"), "limit": _property("integer")}),
     _tool("task_complete", "Permanently remove a task only after the user explicitly says it is done and identifies it by title or ID. First list tasks to get the exact ID.", {"task_id": _property("string")}, ["task_id"]),
@@ -391,13 +402,24 @@ TOOLS = [
         },
         ["name", "steps"],
     ),
+    _tool("word", "Create, append to, or read a real .docx Word document. In content, '# ' lines become headings, '- ' lines bullets, '| a | b |' lines a table, and '![alt](path)' embeds a local image.", {"action": _property("string", enum=["create", "append", "read"]), "path": _property("string"), "title": _property("string"), "content": _property("string")}, ["action", "path"]),
+    _tool("ppt", "Create or read a real .pptx slide deck. In content, slides are separated by a line of '---'; the first line of each slide is its title, and '| a | b |' rows become a table while '![alt](path)' embeds a local image.", {"action": _property("string", enum=["create", "read"]), "path": _property("string"), "title": _property("string"), "content": _property("string")}, ["action", "path"]),
+    _tool("email", "Work with the user's real mailbox. inbox lists unread mail with snippets, read opens one message by uid, send sends after on-screen approval. Needs JARVIS_EMAIL_ADDRESS and JARVIS_EMAIL_PASSWORD in backend/.env.", {"action": _property("string", enum=["inbox", "read", "send"]), "limit": _property("integer"), "uid": _property("string"), "to": _property("string"), "subject": _property("string"), "body": _property("string")}, ["action"]),
+    _tool("research", "Research a topic across several real web pages and return titles, URLs and excerpts. Use it for news, fact-checking and 'is this true' questions, then compare the sources instead of trusting one.", {"query": _property("string"), "sources": _property("integer")}, ["query"]),
+    _tool("dev", "Developer workflow: open a folder in VS Code, start a terminal there, or launch the opencode/freebuff coding agent in that folder. Write code with files and run it with run_command.", {"action": _property("string", enum=["vscode", "terminal", "agent"]), "path": _property("string"), "agent": _property("string", enum=["opencode", "freebuff"])}, ["action"]),
+    _tool("verify", "Build, typecheck and test a project folder and report which checks actually passed. Use after writing code, or when the user asks whether a project builds.", {"path": _property("string", "Project folder; defaults to the workspace.")}),
+    _tool("code_task", "Hand a coding task to the opencode agent non-interactively in a project folder, then optionally verify the result. Requires on-screen approval before it starts.", {"task": _property("string", "What to build or fix."), "path": _property("string", "Project folder; defaults to the workspace."), "agent": _property("string", enum=["opencode"]), "verify": _property("boolean", "Run build/tests after the agent finishes.")}, ["task"]),
+    _tool("social", "Prepare a social post for linkedin, x, instagram, facebook or wordpress: opens that platform's composer in Chrome and copies the draft to the clipboard. It never publishes on its own.", {"platform": _property("string", enum=["linkedin", "x", "instagram", "facebook", "wordpress"]), "text": _property("string")}, ["platform", "text"]),
+    _tool("capabilities", "Report which tools and integrations are configured on this machine (Office files, email, browser, coding agent, face lock)."),
     _tool("skill_list", "List or search your saved skills, including how often each was used.", {"query": _property("string"), "limit": _property("integer")}),
     _tool("skill_run", "Run a saved skill by name or ID. Pass values for its parameters so placeholders are filled.", {"name": _property("string"), "values": _property("object", "Parameter values keyed by parameter name.")}, ["name"]),
     _tool("skill_delete", "Permanently delete a saved skill only after the user explicitly confirms deletion and identifies it by name or ID.", {"skill_id": _property("string"), "name": _property("string")}),
 ]
 
 TOOL_NAMES = {tool["function"]["name"] for tool in TOOLS}
+META_TOOLS = {"skill_create", "skill_list", "skill_run", "skill_delete", "task_add", "task_list", "task_complete", "memory_add", "memory_list", "memory_delete", "display", "capabilities"}
 SKILL_STEP_TOOLS = TOOL_NAMES - META_TOOLS - {"display"}
+AUTO_LEARN_TOOLS = SKILL_STEP_TOOLS - {"run_command", "read_file", "write_file", "list_files", "screenshot"}
 
 
 SYSTEM_PROMPT = r"""You are J.A.R.V.I.S, a calm, capable assistant running locally with a holographic interface.
@@ -407,7 +429,16 @@ Language: Pure English gets English. Any Urdu or Roman-Urdu words must be answer
 
 You have real tools on this Windows machine. Use them instead of guessing. For current date/time use clock. For websites use open_url; for page actions use browser. Do not narrate tool steps. State the result clearly.
 Browser rule: search, type, click, and navigate in the existing selected tab. Never create a new tab unless the user explicitly asks for one. For search-bar requests, use the browser search action with submit=false when the user only says type/write/likho; use plain search when they ask to search. For "open this website in this tab", navigate the current tab. Close the active or uniquely named tab when asked, but never close the JARVIS interface.
+Desktop/app rule: for open/launch requests use open_app (it also tries to bring the app to front). For "show/switch to/focus this app", "mere samne lao", "my computer dikhao", or "VS Code samne lao" use desktop show_window/focus_window with a title/process hint; show_window minimizes other windows so the requested app is visible. Use desktop windows to list windows, minimize_window/maximize_window/close_window for window control, and show_desktop when asked. Prefer acting over explaining.
 This machine is available for user-requested work. Windows/system files and destructive actions require the on-screen approval; wait and obey. Never bypass it.
+
+Documents, research and developer work:
+- Real files: word writes .docx, ppt writes .pptx (slides split by a line of '---'), excel edits .xlsx. In content, '# ' is a heading, '- ' is a bullet, '| a | b |' is a table row, and '![alt](path)' embeds a local image.
+- Use research for news, fact-checking and "is this true": it reads several real pages. Name the sources briefly, and say plainly when sources disagree or evidence is thin. Never present a guess as verified fact.
+- email reads and sends the user's real mail through IMAP/SMTP. Sending always needs the on-screen approval. Never claim an email was sent unless the tool says it was.
+- For coding, use dev to open VS Code, a terminal, or the opencode/freebuff agent in the project folder; files to write code; run_command to run it. Use code_task to give opencode a whole task non-interactively (it asks permission first), and verify to build/typecheck/test the folder afterwards. Never claim a build or test passed unless verify's output says so.
+- social opens a platform composer and copies the draft to the clipboard. It does not publish; tell the user to review and press Post.
+- capabilities reports what is configured when the user asks what you can do.
 
 Task memory is local SQLite and survives restarts:
 - Add a task only when the user clearly asks you to remember it, add it to their tasks, or make it a to-do. Do not store passing mentions or ordinary conversation.
@@ -577,11 +608,23 @@ def browser_intent(text: str) -> list[dict[str, Any]] | None:
 def _safe_diag(payload: Any) -> dict[str, Any] | None:
     if not isinstance(payload, dict):
         return None
-    return {
-        key: value
-        for key, value in list(payload.items())[:24]
-        if not re.search(r"text|heard|transcript|phrase", key, re.IGNORECASE)
-    }
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: clean(item)
+                for key, item in list(value.items())[:24]
+                if not re.search(
+                    r"text|heard|transcript|phrase|holding|dropped",
+                    str(key),
+                    re.IGNORECASE,
+                )
+            }
+        if isinstance(value, list):
+            return [clean(item) for item in value[:24]]
+        return value
+
+    return clean(payload)
 
 
 @dataclass
@@ -641,6 +684,34 @@ def deny_confirmations(owner: web.WebSocketResponse) -> None:
             future.set_result(False)
 
 
+def skills_context(limit: int = 12) -> str:
+    try:
+        skills = SKILLS.list(limit=limit)
+    except Exception:
+        return ""
+    if not skills:
+        return ""
+    lines = []
+    for skill in skills:
+        params = ", ".join(str(item.get("name", "")) for item in (skill.get("parameters") or [])) or "none"
+        lines.append(f"- {skill['name']} (params: {params}; used {skill.get('use_count', 0)}x): {skill.get('description', '')}")
+    return "\n\nSaved skills you can reuse with skill_run:\n" + "\n".join(lines)
+
+
+def reminder_context(limit: int = 5) -> str:
+    try:
+        tasks = TASKS.list(limit=limit)
+    except Exception:
+        return ""
+    if not tasks:
+        return ""
+    lines = []
+    for task in tasks:
+        due = f" (due {task['due_at']})" if task.get("due_at") else ""
+        lines.append(f"- {task['title']}{due} [{task.get('priority','normal')}]")
+    return "\n\nPending tasks / daily reminders (mention briefly when relevant; when user says a task is done and names it clearly, mark it complete so it is removed from active tasks and a short Done memory note remains):\n" + "\n".join(lines)
+
+
 def memory_context(limit: int = 25) -> str:
     try:
         memories = MEMORIES.list(limit=limit)
@@ -674,7 +745,7 @@ async def chat_turn(
     body = {
         "model": client["model"],
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT + memory_context()},
+            {"role": "system", "content": SYSTEM_PROMPT + memory_context() + skills_context() + reminder_context()},
             *messages,
         ],
         "tools": TOOLS,
@@ -765,11 +836,14 @@ async def run_turn(
         {"role": "user", "content": user_content},
     ]
     final_text = ""
+    executed_steps: list[dict[str, Any]] = []
     context = {
         "ws": ws,
         "ask_id": ask_id,
         "user_text": user_text,
         "emit": emit,
+        "executed_steps": executed_steps,
+        "in_skill": False,
     }
     try:
         direct_browser_actions = browser_intent(user_text)
@@ -784,11 +858,13 @@ async def run_turn(
                 None,
             )
             if failure:
-                detail = failure.removeprefix("Browser error:").strip()
-                answer = (
-                    f"معذرت، براؤزر کی کارروائی مکمل نہیں ہوئی: {detail}"
-                    if language != "en"
-                    else f"I couldn't complete that browser action: {detail}"
+                # Chrome can be open with only the protected JARVIS tab (the
+                # normal fresh-launch state), so a shortcut like "youtube
+                # search karo" cannot be executed directly. Fall through to the
+                # full brain instead of dead-ending with an error.
+                print(
+                    "[jarvis] direct browser action failed: "
+                    f"{failure.removeprefix('Browser error:').strip()}"
                 )
             else:
                 summaries = []
@@ -827,16 +903,15 @@ async def run_turn(
                             else f"Open tabs: {result}"
                         )
                 answer = " ".join(summaries)
-            if not failure:
                 final_text = answer
                 try:
                     MEMORIES.add_exchange(user_text, final_text)
                 except sqlite3.Error as exc:
                     print(f"[jarvis] conversation save failed: {exc}")
-            await emit({"type": "text", "delta": answer})
-            await emit({"type": "done", "text": ""})
-            return
-        for _step in range(16):
+                await emit({"type": "text", "delta": answer})
+                await emit({"type": "done", "text": ""})
+                return
+        for _step in range(10):
             if turn.cancelled.is_set():
                 return
             completed = False
@@ -904,6 +979,9 @@ async def run_turn(
                     except Exception as exc:
                         print(f"[jarvis] tool error: {name}: {exc}")
                         result = f"Tool error: {exc}"
+                    if (not context.get("in_skill") and name not in META_TOOLS and name != "display"
+                        and not str(result).lower().startswith(("denied by user", "tool error:", "browser error:"))):
+                        executed_steps.append({"tool": name, "args": args})
                     results.append(
                         {
                             "tool_call_id": call.get("id", ""),
@@ -921,12 +999,33 @@ async def run_turn(
                 break
             if not completed:
                 raise RuntimeError("All configured providers are unavailable.")
+        if not turn.cancelled.is_set() and not final_text:
+            # The model can spend every allowed round on tools without ever
+            # composing an answer (a stuck YouTube player does this). Never end
+            # a turn with silence: say plainly that the step did not finish.
+            final_text = (
+                "I could not finish that in a reasonable time, sir. "
+                "Please ask again in smaller steps."
+                if language == "en"
+                else "سر، یہ کام مناسب وقت میں مکمل نہیں ہو سکا۔ "
+                "براہ کرم اسے چھوٹے مرحلوں میں دوبارہ کہیں۔"
+            )
+            await emit({"type": "text", "delta": final_text})
         if not turn.cancelled.is_set():
             if final_text:
                 try:
                     MEMORIES.add_exchange(user_text, final_text)
                 except sqlite3.Error as exc:
                     print(f"[jarvis] conversation save failed: {exc}")
+                try:
+                    if len(executed_steps) >= 2 and not context.get("in_skill"):
+                        repeats = SKILLS.record_observation(executed_steps)
+                        if repeats >= 2:
+                            learned = SKILLS.auto_learn(min_repeats=2, limit=1)
+                            for skill in learned:
+                                print(f"[jarvis] learned skill: {skill['name']}")
+                except Exception as exc:
+                    print(f"[jarvis] skill learning failed: {exc}")
             await emit({"type": "done", "text": ""})
     except asyncio.CancelledError:
         return
@@ -939,11 +1038,17 @@ async def websocket_handler(request: web.Request) -> web.StreamResponse:
     origin = request.headers.get("Origin", "")
     if not local_origin(origin):
         raise web.HTTPForbidden(text="forbidden")
+    if (
+        FACE_AUTH is not None
+        and FACE_AUTH.lock_active()
+        and not FACE_AUTH.session_valid(request.cookies.get(FACE_COOKIE_NAME))
+    ):
+        raise web.HTTPUnauthorized(text="Face authentication required")
     ws = web.WebSocketResponse(max_msg_size=2 * 1024 * 1024, heartbeat=30)
     await ws.prepare(request)
     turn = Turn()
     servers = (
-        ["local-brain", "web", "youtube", "media", "os", "browser", "desktop", "tasks"]
+        ["local-brain", "web", "youtube", "media", "os", "browser", "desktop", "tasks", "skills"]
         if current_client()["local"]
         else ["free-brain", "web", "youtube", "media", "os", "browser", "desktop", "tasks"]
     )
@@ -1610,8 +1715,28 @@ async def browser_tool(args: dict[str, Any]) -> str:
                 _active_browser_target_id = ""
             return f"Closed tab: {page.get('title') or page.get('url', '')}"
 
-        connection = await CDPConnection.open(str(args.get("match", "")))
         try:
+            connection = await CDPConnection.open(str(args.get("match", "")))
+        except RuntimeError as exc:
+            # A freshly launched Chrome only has the protected JARVIS tab, so
+            # there is no existing page to search in. An explicit search should
+            # still work: open the results in a brand-new tab.
+            submit = str(args.get("submit", "true")).lower() not in {
+                "false", "0", "no", "off"
+            }
+            query = str(args.get("text", "")).strip()
+            if action == "search" and submit and query and "No browser tab is available" in str(exc):
+                url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+                await _create_browser_tab(url)
+                return f"Searched for {query} in a new tab."
+            raise
+        try:
+            # A hidden tab is throttled by Chrome; focusing it keeps the page's
+            # main thread responsive during clicks, typing and reading.
+            try:
+                await connection.send("Page.bringToFront", timeout=3)
+            except (ClientError, asyncio.TimeoutError, OSError, RuntimeError):
+                pass
             if action == "navigate":
                 url = str(args.get("url", ""))
                 if not re.match(r"^https?://", url, re.IGNORECASE):
@@ -1758,6 +1883,25 @@ async def browser_tool(args: dict[str, Any]) -> str:
         return f"Browser error: {exc}"
 
 
+async def _youtube_player_state(
+    connection: CDPConnection,
+) -> dict[str, Any] | None:
+    result = await connection.send(
+        "Runtime.evaluate",
+        {
+            "expression": (
+                "(()=>{const v=document.querySelector('video');if(!v)return null;"
+                "return {ready:v.readyState,current:Math.round(v.currentTime),"
+                "duration:Number.isFinite(v.duration)?Math.round(v.duration):null,"
+                "paused:v.paused}})()"
+            ),
+            "returnByValue": True,
+        },
+    )
+    value = result.get("result", {}).get("value")
+    return value if isinstance(value, dict) else None
+
+
 async def _youtube_seek(seconds: float, *, absolute: bool = False, label: str = "seek") -> str:
     if not (-86400 <= seconds <= 86400) or (absolute and seconds < 0):
         return "No valid timestamp was given, so playback was not changed."
@@ -1766,33 +1910,56 @@ async def _youtube_seek(seconds: float, *, absolute: bool = False, label: str = 
     except (ClientError, RuntimeError, asyncio.TimeoutError) as exc:
         return f"Could not control YouTube: {exc}"
     try:
-        target = seconds
-        if not absolute:
-            current = await connection.send(
-                "Runtime.evaluate",
-                {
-                    "expression": "(()=>{const v=document.querySelector('video');return v&&v.duration?Math.round(v.currentTime):null})()",
-                    "returnByValue": True,
-                },
+        try:
+            # A background tab is throttled by Chrome and its player can stop
+            # responding; focusing it keeps CDP evaluate fast and reliable.
+            await connection.send("Page.bringToFront", timeout=3)
+        except (ClientError, asyncio.TimeoutError, OSError, RuntimeError):
+            pass
+        try:
+            state = await _youtube_player_state(connection)
+        except (ClientError, asyncio.TimeoutError, OSError, RuntimeError) as exc:
+            return f"YouTube did not respond in time; playback was not changed ({exc})."
+        if state is None:
+            return "No YouTube video is open in Chrome. Open a video first, then seek."
+        # YouTube plays an advert before the song. readyState < 2 or a missing
+        # duration means media has not started yet, not that no video exists.
+        for _ in range(6):
+            if int(state.get("ready", 0)) >= 2 and state.get("duration"):
+                break
+            await asyncio.sleep(0.7)
+            try:
+                state = await _youtube_player_state(connection)
+            except (ClientError, asyncio.TimeoutError, OSError, RuntimeError) as exc:
+                return f"YouTube did not respond in time; playback was not changed ({exc})."
+            if state is None:
+                return "No YouTube video is open in Chrome. Open a video first, then seek."
+        duration = state.get("duration")
+        if int(state.get("ready", 0)) < 2 or not duration:
+            return (
+                "The YouTube player is still loading (an advert may be playing); "
+                "playback was not changed. Try again in a moment."
             )
-            now = current.get("result", {}).get("value")
-            if not isinstance(now, (float, int)):
-                return "No video is playing in Chrome. Open a video first, then seek."
-            target += now
+        current = int(state.get("current") or 0)
+        target = seconds if absolute else seconds + current
+        target = max(0, min(int(duration) - 1, target))
         expression = (
-            "(()=>{const v=document.querySelector('video');if(!v||!v.duration)return 'no video';"
-            f"v.currentTime=Math.max(0,Math.min(v.duration-1,{target}));"
+            "(()=>{const v=document.querySelector('video');if(!v)return 'no video';"
+            f"v.currentTime={target};"
             "return Math.round(v.currentTime)+'s'})()"
         )
         for _ in range(5):
-            result = await connection.send(
-                "Runtime.evaluate", {"expression": expression, "returnByValue": True}
-            )
+            try:
+                result = await connection.send(
+                    "Runtime.evaluate", {"expression": expression, "returnByValue": True}
+                )
+            except (ClientError, asyncio.TimeoutError, OSError, RuntimeError) as exc:
+                return f"YouTube did not respond in time; playback was not changed ({exc})."
             value = result.get("result", {}).get("value")
             if value != "no video":
                 return f"Video {label} to {str(value).replace('s', '')}s."
             await asyncio.sleep(0.7)
-        return "No video is playing in Chrome. Open a video first, then seek."
+        return "No YouTube video is playing in Chrome. Open a video first, then seek."
     finally:
         await connection.close()
 
@@ -1824,17 +1991,47 @@ async def youtube_play(query: str, start_seconds: float | None = None) -> str:
     except (ClientError, RuntimeError, asyncio.TimeoutError):
         return f"Opened on YouTube: {url}"
     try:
-        result = await connection.send(
-            "Runtime.evaluate",
-            {
-                "expression": "(()=>{const v=document.querySelector('video');if(!v)return 'no video';if(v.paused)v.play().catch(()=>{});return v.paused?'waiting':'playing'})()",
-                "returnByValue": True,
-            },
-        )
+        try:
+            await connection.send("Page.bringToFront", timeout=3)
+        except (ClientError, asyncio.TimeoutError, OSError, RuntimeError):
+            pass
+        # Give the player a moment to fetch its media (an advert can play
+        # first), so a following "10 second aage karo" does not fail.
+        state: dict[str, Any] | None = None
+        for _ in range(8):
+            try:
+                state = await _youtube_player_state(connection)
+            except (ClientError, asyncio.TimeoutError, OSError, RuntimeError):
+                state = None
+            if state and int(state.get("ready", 0)) >= 2 and state.get("duration"):
+                break
+            await asyncio.sleep(0.7)
+        if state:
+            try:
+                await connection.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "(()=>{const v=document.querySelector('video');"
+                            "if(v&&v.paused)v.play().catch(()=>{});return !!v})()"
+                        ),
+                        "returnByValue": True,
+                    },
+                )
+            except (ClientError, asyncio.TimeoutError, OSError, RuntimeError):
+                pass
         if start_seconds and start_seconds > 0:
-            sought = await _youtube_seek(start_seconds, absolute=True, label=f"from {round(start_seconds)}s")
+            sought = await _youtube_seek(
+                start_seconds, absolute=True, label=f"from {round(start_seconds)}s"
+            )
             return f"Playing on YouTube, {sought}: {url}"
-        return f"Playing on YouTube ({result.get('result', {}).get('value', 'loading')}): {url}"
+        if not state or int(state.get("ready", 0)) < 2:
+            return f"Opened on YouTube, still loading (an advert may be playing): {url}"
+        return (
+            f"Playing on YouTube from {state.get('current', 0)}s: {url}"
+            if not state.get("paused")
+            else f"Opened on YouTube at {state.get('current', 0)}s (paused): {url}"
+        )
     finally:
         await connection.close()
 
@@ -1872,19 +2069,77 @@ APP_MAP = {
 
 
 async def open_app(name: str, explicit_path: str = "") -> str:
-    executable = explicit_path.strip() or APP_MAP.get(name.strip().lower(), name.strip())
+    raw = name.strip().lower()
+    executable = explicit_path.strip() or APP_MAP.get(raw, name.strip())
     if not executable:
         return "No app name given."
+    special = {
+        "my computer": "explorer.exe shell:MyComputerFolder",
+        "this pc": "explorer.exe shell:MyComputerFolder",
+        "computer": "explorer.exe shell:MyComputerFolder",
+        "file explorer": "explorer.exe",
+        "downloads": "explorer.exe shell:downloads",
+        "documents": "explorer.exe shell:documents",
+        "desktop folder": "explorer.exe shell:desktop",
+        "recycle bin": "explorer.exe shell:RecycleBinFolder",
+        "settings": "ms-settings:",
+        "control panel": "control.exe",
+        "task manager": "taskmgr.exe",
+        "whatsapp": "whatsapp:",
+        "telegram": "tg:",
+        "discord": "discord:",
+        "spotify": "spotify:",
+    }
+    if raw in special:
+        executable = special[raw]
+
+    proc_hint = Path(executable).stem.lower().replace(".cmd", "").replace(".exe", "")
+    title_hint = raw
+
+    async def _bring_to_front() -> None:
+        try:
+            await asyncio.sleep(0.8)
+            await _run_powershell(
+                "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class WF {\n [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n);\n}\n\"@; "
+                f"$t='{title_hint.replace(chr(39), chr(39)+chr(39))}'; $pn='{proc_hint.replace(chr(39), chr(39)+chr(39))}';"
+                "$p=Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and (($_.ProcessName -like \"*$pn*\") -or ($t -and $_.MainWindowTitle -like \"*$t*\"))} | Select-Object -First 1;"
+                "if($p){[WF]::ShowWindowAsync($p.MainWindowHandle,9)|Out-Null; Start-Sleep -Milliseconds 120; [WF]::SetForegroundWindow($p.MainWindowHandle)|Out-Null; 'ok'}"
+            , timeout=8)
+        except Exception:
+            pass
+
+    # If already open, focus it instead of launching duplicate (except shell locations).
+    try:
+        focused = await _run_powershell(
+            "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class WF2 {\n [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n);\n}\n\"@; "
+            f"$t='{title_hint.replace(chr(39), chr(39)+chr(39))}'; $pn='{proc_hint.replace(chr(39), chr(39)+chr(39))}';"
+            "$p=Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and (($_.ProcessName -like \"*$pn*\") -or ($t -and $_.MainWindowTitle -like \"*$t*\"))} | Select-Object -First 1;"
+            "if($p){[WF2]::ShowWindowAsync($p.MainWindowHandle,9)|Out-Null; Start-Sleep -Milliseconds 120; [WF2]::SetForegroundWindow($p.MainWindowHandle)|Out-Null; 'FOCUSED:' + $p.ProcessName + '|' + $p.MainWindowTitle} else {'NO'}"
+        , timeout=8)
+    except Exception:
+        focused = "NO"
+
+    shell_location = raw in {"my computer", "this pc", "computer", "downloads", "documents", "desktop folder", "recycle bin", "settings", "file explorer"}
+    if isinstance(focused, str) and focused.startswith("FOCUSED:") and not explicit_path.strip() and not shell_location:
+        return f"{focused} (brought to front)."
+
     if sys.platform == "win32":
         try:
-            await asyncio.to_thread(os.startfile, executable)
-        except OSError as exc:
-            return f"Could not launch {executable}. {exc}"
-    else:
-        try:
-            subprocess.Popen([executable], cwd=WORKSPACE)
-        except OSError as exc:
-            return f"Could not launch {executable}. {exc}"
+            if executable.lower().startswith("explorer.exe shell:") or executable.lower().startswith("ms-settings:") or executable.lower() == "explorer.exe":
+                subprocess.Popen(executable, shell=True)
+            else:
+                await asyncio.to_thread(os.startfile, executable)
+        except OSError:
+            try:
+                subprocess.Popen(executable, shell=True, cwd=str(WORKSPACE))
+            except OSError as exc:
+                return f"Could not launch {executable}. {exc}"
+        await _bring_to_front()
+        return f"Launched {executable} and tried to bring it to front."
+    try:
+        subprocess.Popen([executable], cwd=WORKSPACE)
+    except OSError as exc:
+        return f"Could not launch {executable}. {exc}"
     return f"Launched {executable}."
 
 
@@ -1948,11 +2203,113 @@ async def run_command(command: str, context: dict[str, Any]) -> str:
         return f"Command failed: {exc}"
 
 
+
+def _desktop_window_alias(title: str, process_name: str) -> tuple[str, str]:
+    alias = {
+        "my computer": ("This PC", "explorer"),
+        "this pc": ("This PC", "explorer"),
+        "computer": ("This PC", "explorer"),
+        "file explorer": ("", "explorer"),
+        "explorer": ("", "explorer"),
+        "vs code": ("Visual Studio Code", "Code"),
+        "vscode": ("Visual Studio Code", "Code"),
+        "code": ("Visual Studio Code", "Code"),
+        "visual studio code": ("Visual Studio Code", "Code"),
+        "chrome": ("", "chrome"),
+        "google chrome": ("", "chrome"),
+        "edge": ("", "msedge"),
+        "notepad": ("", "Notepad"),
+        "calculator": ("Calculator", "CalculatorApp"),
+        "calc": ("Calculator", "CalculatorApp"),
+        "cmd": ("", "cmd"),
+        "terminal": ("", "WindowsTerminal"),
+        "powershell": ("", "powershell"),
+        "task manager": ("Task Manager", "Taskmgr"),
+        "settings": ("Settings", "SystemSettings"),
+        "whatsapp": ("WhatsApp", "WhatsApp"),
+        "telegram": ("Telegram", "Telegram"),
+        "discord": ("Discord", "Discord"),
+        "spotify": ("Spotify", "Spotify"),
+    }
+    key = (title or process_name or "").strip().lower()
+    if key in alias:
+        a_title, a_proc = alias[key]
+        return (a_title or title, a_proc or process_name)
+    # common process normalization
+    if process_name.lower() in {"code", "vscode", "vs code"}:
+        process_name = "Code"
+    return (title, process_name)
 async def desktop_tool(args: dict[str, Any]) -> str:
     action = str(args.get("action", ""))
     text = str(args.get("text", ""))
+    title = str(args.get("title", "")).strip()
+    process_name = str(args.get("process", "")).strip()
+    title, process_name = _desktop_window_alias(title, process_name)
     encoded_text = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    encoded_title = base64.b64encode(title.encode("utf-8")).decode("ascii")
+    encoded_process = base64.b64encode(process_name.encode("utf-8")).decode("ascii")
     try:
+        if action == "windows":
+            result = await _run_powershell(
+                "Get-Process | Where-Object {$_.MainWindowTitle} | "
+                "Select-Object -First 30 Id,ProcessName,@{n='Title';e={$_.MainWindowTitle}} | ConvertTo-Json -Compress"
+            )
+            return f"Open windows: {result[:3500]}"
+        if action == "focus_window":
+            result = await _run_powershell(
+                "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class W {\n [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n);\n}\n\"@; "
+                f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_title}'));"
+                f"$pn=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_process}'));"
+                "$p=Get-Process | Where-Object {$_.MainWindowTitle -and (($t -and $_.MainWindowTitle -like \"*$t*\") -or ($pn -and $_.ProcessName -like \"*$pn*\"))} | Select-Object -First 1;"
+                "if(-not $p){'NOT_FOUND'} else {[W]::ShowWindowAsync($p.MainWindowHandle,9)|Out-Null; [W]::SetForegroundWindow($p.MainWindowHandle)|Out-Null; \"FOCUSED: $($p.ProcessName) | $($p.MainWindowTitle)\"}"
+            )
+            return result
+        if action == "minimize_window":
+            result = await _run_powershell(
+                "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class W2 { [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n); }\n\"@; "
+                f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_title}'));"
+                f"$pn=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_process}'));"
+                "$p=Get-Process | Where-Object {$_.MainWindowTitle -and (($t -and $_.MainWindowTitle -like \"*$t*\") -or ($pn -and $_.ProcessName -like \"*$pn*\"))} | Select-Object -First 1;"
+                "if(-not $p){'NOT_FOUND'} else {[W2]::ShowWindowAsync($p.MainWindowHandle,6)|Out-Null; \"MINIMIZED: $($p.ProcessName) | $($p.MainWindowTitle)\"}"
+            )
+            return result
+        if action == "maximize_window":
+            result = await _run_powershell(
+                "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class W3 { [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n); }\n\"@; "
+                f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_title}'));"
+                f"$pn=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_process}'));"
+                "$p=Get-Process | Where-Object {$_.MainWindowTitle -and (($t -and $_.MainWindowTitle -like \"*$t*\") -or ($pn -and $_.ProcessName -like \"*$pn*\"))} | Select-Object -First 1;"
+                "if(-not $p){'NOT_FOUND'} else {[W3]::ShowWindowAsync($p.MainWindowHandle,3)|Out-Null; \"MAXIMIZED: $($p.ProcessName) | $($p.MainWindowTitle)\"}"
+            )
+            return result
+        if action == "close_window":
+            result = await _run_powershell(
+                f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_title}'));"
+                f"$pn=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_process}'));"
+                "$p=Get-Process | Where-Object {$_.MainWindowTitle -and (($t -and $_.MainWindowTitle -like \"*$t*\") -or ($pn -and $_.ProcessName -like \"*$pn*\"))} | Select-Object -First 1;"
+                "if(-not $p){'NOT_FOUND'} else {$name=$p.ProcessName; $title=$p.MainWindowTitle; $p.CloseMainWindow()|Out-Null; \"CLOSE_SENT: $name | $title\"}"
+            )
+            return result
+        if action == "show_desktop":
+            await _run_powershell("(New-Object -ComObject Shell.Application).MinimizeAll()")
+            return "Desktop shown (all windows minimized)."
+        if action in {"show_window", "minimize_others"}:
+            key = (title or process_name or "").strip().lower()
+            result = await _run_powershell(
+                "Add-Type @\"\nusing System;\nusing System.Runtime.InteropServices;\npublic class W4 {\n [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h,int n);\n [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h);\n}\n\"@; "
+                f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_title}'));"
+                f"$pn=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_process}'));"
+                "$procs=Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -and $_.MainWindowTitle};"
+                "$target=$procs | Where-Object {($t -and $_.MainWindowTitle -like \"*$t*\") -or ($pn -and $_.ProcessName -like \"*$pn*\") } | Select-Object -First 1;"
+                "if(-not $target){'NOT_FOUND'} else {"
+                "  foreach($p in $procs){ if($p.Id -ne $target.Id){ [W4]::ShowWindowAsync($p.MainWindowHandle,6)|Out-Null } };"
+                "  [W4]::ShowWindowAsync($target.MainWindowHandle,9)|Out-Null; Start-Sleep -Milliseconds 150; [W4]::SetForegroundWindow($target.MainWindowHandle)|Out-Null;"
+                "  \"SHOWN: $($target.ProcessName) | $($target.MainWindowTitle)\" }"
+            )
+            if result == "NOT_FOUND" and key in {"my computer", "this pc", "computer", "file explorer", "explorer", "downloads", "documents", "desktop folder", "recycle bin", "settings", "control panel", "task manager"}:
+                await open_app(key)
+                return f"Launched {key} and tried to show it."
+            return result
         if action == "click":
             x = round(float(args.get("x") or 0))
             y = round(float(args.get("y") or 0))
@@ -2135,11 +2492,474 @@ async def disk_migrate(args: dict[str, Any], context: dict[str, Any]) -> str:
     return f"Unknown disk_migrate action: {action}"
 
 
+
+def _format_skills(skills: list[dict[str, Any]]) -> str:
+    if not skills:
+        return "No saved skills."
+    lines = []
+    for skill in skills:
+        params = ", ".join(
+            ("*" if item.get("required") else "") + str(item.get("name", ""))
+            for item in skill.get("parameters", [])
+        ) or "none"
+        steps = " -> ".join(str(step.get("tool", "?")) for step in skill.get("steps", []))
+        lines.append(f"{skill['id']} | {skill['name']} | params: {params} | used {skill.get('use_count', 0)}x | {steps} | {skill.get('description', '')}")
+    return "\n".join(lines)
+
+
+def skill_delete_is_explicit(user_text: str) -> bool:
+    return bool(re.search(r"\b(?:delete|remove|forget|erase|drop|clear|hatao|hata|mitao|bhool|bhula)\b|(?:حذف|مٹا|ہٹا|بھول)", str(user_text), re.IGNORECASE))
+
+
+async def skill_tool(name: str, args: dict[str, Any], context: dict[str, Any]) -> str:
+    user_text = str(context.get("user_text", ""))
+    try:
+        if name == "skill_create":
+            skill = SKILLS.create(
+                str(args.get("name") or ""),
+                str(args.get("description") or ""),
+                args.get("steps") or [],
+                args.get("parameters") or [],
+                source="user",
+                allowed_tools=SKILL_STEP_TOOLS,
+            )
+            status = "Created" if skill.get("created") else "Updated"
+            params = ", ".join(str(item.get("name")) for item in skill.get("parameters", [])) or "none"
+            steps = " -> ".join(str(step.get("tool", "?")) for step in skill.get("steps", []))
+            return f"{status} skill {skill['name']} ({skill['id']}). params: {params}. steps: {steps}"
+        if name == "skill_list":
+            return _format_skills(SKILLS.list(str(args.get("query") or ""), int(args.get("limit", 50))))
+        if name == "skill_run":
+            target = str(args.get("name") or args.get("skill_id") or "").strip()
+            skill = SKILLS.get(target) or SKILLS.find(target)
+            if skill is None:
+                return "No saved skill with that name or ID was found."
+            values = args.get("values") or {}
+            # A single-parameter skill is the common case, and the model often
+            # supplies the value under a near-miss key. Accept one clear value
+            # for one missing parameter instead of bouncing the request back.
+            param_names = [str(item.get("name")) for item in (skill.get("parameters") or [])]
+            if isinstance(values, dict) and len(param_names) == 1 and param_names[0] not in values:
+                supplied = [
+                    v for v in values.values()
+                    if isinstance(v, (str, int, float)) and str(v).strip()
+                ]
+                if len(supplied) == 1:
+                    values = {**values, param_names[0]: supplied[0]}
+            if not isinstance(values, dict):
+                return "Skill values must be an object keyed by parameter name."
+            results: list[str] = []
+            previous_in_skill = bool(context.get("in_skill"))
+            context["in_skill"] = True
+            try:
+                for index, step in enumerate(skill.get("steps", []), start=1):
+                    rendered, missing = render_args(step.get("args") or {}, values)
+                    if missing:
+                        return f"Skill '{skill['name']}' needs values for: {', '.join(missing)}."
+                    tool_name = str(step.get("tool") or "")
+                    if tool_name not in SKILL_STEP_TOOLS:
+                        return f"Skill '{skill['name']}' contains unavailable tool: {tool_name}."
+                    await context["emit"]({"type": "tool", "name": tool_name})
+                    result = await execute_tool(tool_name, rendered, context)
+                    results.append(f"{tool_name}: {str(result)[:280]}")
+                    lowered = str(result).lower()
+                    if lowered.startswith(("denied by user", "browser error:", "file error:", "tool error:", "unknown ")) or " error:" in lowered[:80]:
+                        SKILLS.mark_used(skill["id"])
+                        return f"Skill '{skill['name']}' stopped at step {index} ({tool_name}): {result}"
+                SKILLS.mark_used(skill["id"])
+                return f"Ran skill '{skill['name']}' ({len(results)} steps). " + (" | ".join(results[-3:]) or "no steps ran")
+            finally:
+                context["in_skill"] = previous_in_skill
+        if name == "skill_delete":
+            if not skill_delete_is_explicit(user_text):
+                return "Skill not deleted. The user must explicitly confirm deletion in their current message."
+            target = str(args.get("skill_id") or args.get("name") or "").strip()
+            skill = SKILLS.get(target) or SKILLS.find(target)
+            if skill is None:
+                return "No saved skill with that name or ID was found; nothing was deleted."
+            user_fold = user_text.casefold()
+            if skill["id"].casefold() not in user_fold and skill["name"].casefold() not in user_fold:
+                return "Skill not deleted. Ask the user to confirm deletion by naming the skill."
+            SKILLS.delete(skill["id"])
+            return f"Deleted skill permanently: {skill['name']}."
+    except (ValueError, sqlite3.Error) as exc:
+        return f"Skill error: {exc}"
+    return f"Unknown skill action: {name}"
+def _document_path(value: Any, suffix: str, fallback: str) -> Path:
+    raw = str(value or "").strip() or fallback
+    path = _absolute_path(raw)
+    if path.suffix.lower() != suffix:
+        path = path.with_suffix(suffix)
+    return path
+
+
+async def word_tool(args: dict[str, Any], context: dict[str, Any]) -> str:
+    action = str(args.get("action") or "create").strip().lower()
+    path = _document_path(args.get("path"), ".docx", "jarvis-note.docx")
+    if action != "read" and is_protected_path(path):
+        allowed = await request_confirm(
+            "JARVIS needs permission",
+            f"Write Word file: {path}\n\nThis is a Windows/system location. Allow it?",
+            context["ws"],
+            context["ask_id"],
+        )
+        if not allowed:
+            return "Denied by user."
+    try:
+        if action == "read":
+            return await asyncio.to_thread(read_docx, path)
+        if action not in {"create", "append"}:
+            return f"Unknown word action: {action}"
+        result = await asyncio.to_thread(
+            write_docx,
+            path,
+            str(args.get("title") or ""),
+            str(args.get("content") or ""),
+            action == "append",
+        )
+        return f"Wrote {result['path']} ({result['paragraphs']} paragraphs)."
+    except (RuntimeError, OSError) as exc:
+        return f"Word error: {exc}"
+
+
+async def ppt_tool(args: dict[str, Any], context: dict[str, Any]) -> str:
+    action = str(args.get("action") or "create").strip().lower()
+    path = _document_path(args.get("path"), ".pptx", "jarvis-deck.pptx")
+    if action != "read" and is_protected_path(path):
+        allowed = await request_confirm(
+            "JARVIS needs permission",
+            f"Write PowerPoint file: {path}\n\nThis is a Windows/system location. Allow it?",
+            context["ws"],
+            context["ask_id"],
+        )
+        if not allowed:
+            return "Denied by user."
+    try:
+        if action == "read":
+            return await asyncio.to_thread(read_pptx, path)
+        if action != "create":
+            return f"Unknown ppt action: {action}"
+        result = await asyncio.to_thread(
+            write_pptx,
+            path,
+            str(args.get("title") or ""),
+            str(args.get("content") or ""),
+        )
+        return f"Wrote {result['path']} ({result['slides']} slides)."
+    except (RuntimeError, OSError) as exc:
+        return f"PowerPoint error: {exc}"
+
+
+async def email_tool(args: dict[str, Any], context: dict[str, Any]) -> str:
+    action = str(args.get("action") or "inbox").strip().lower()
+    try:
+        if action == "inbox":
+            items = await asyncio.to_thread(inbox_mail, int(args.get("limit") or 10))
+            if not items:
+                return "No unread messages."
+            return json.dumps(items, ensure_ascii=False)
+        if action == "read":
+            message = await asyncio.to_thread(read_mail, str(args.get("uid") or ""))
+            return json.dumps(message, ensure_ascii=False)
+        if action == "send":
+            to = str(args.get("to") or "").strip()
+            subject = str(args.get("subject") or "").strip()
+            body = str(args.get("body") or "")
+            if "@" not in to:
+                return "A valid recipient address is required."
+            allowed = await request_confirm(
+                "Send this email?",
+                f"To: {to}\nSubject: {subject}\n\n{body[:600]}",
+                context["ws"],
+                context["ask_id"],
+            )
+            if not allowed:
+                return "Denied by user."
+            return await asyncio.to_thread(send_mail, to, subject, body)
+        return f"Unknown email action: {action}"
+    except Exception as exc:
+        return f"Email error: {exc}"
+
+
+async def research_tool(args: dict[str, Any]) -> str:
+    try:
+        rows = await research(
+            str(args.get("query") or ""), int(args.get("sources") or 3)
+        )
+    except Exception as exc:
+        return f"Research failed: {exc}"
+    if not rows:
+        return "No sources were returned for that query."
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def _start_detached(command: list[str], cwd: Path) -> None:
+    subprocess.Popen(
+        command,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+async def dev_tool(args: dict[str, Any]) -> str:
+    action = str(args.get("action") or "vscode").strip().lower()
+    raw = str(args.get("path") or "").strip()
+    folder = _absolute_path(raw) if raw else WORKSPACE
+    if not folder.exists():
+        return f"Folder not found: {folder}"
+    try:
+        if action == "vscode":
+            code = (
+                shutil.which("code.cmd")
+                or shutil.which("code")
+                or shutil.which("code.exe")
+            )
+            if code is None:
+                return await open_app("vs code")
+            _start_detached([code, str(folder)], folder)
+            return f"Opened VS Code at {folder}"
+        if action == "terminal":
+            _start_detached(
+                ["cmd.exe", "/c", "start", "", "cmd.exe", "/k", f'cd /d "{folder}"'],
+                folder,
+            )
+            return f"Opened a terminal at {folder}"
+        if action == "agent":
+            agent = str(args.get("agent") or "opencode").strip().lower()
+            executable = "freebuff" if agent == "freebuff" else "opencode"
+            _start_detached(
+                [
+                    "cmd.exe",
+                    "/c",
+                    "start",
+                    "",
+                    "cmd.exe",
+                    "/k",
+                    f'cd /d "{folder}" && {executable}',
+                ],
+                folder,
+            )
+            return f"Started {executable} in a terminal at {folder}"
+        return f"Unknown dev action: {action}"
+    except OSError as exc:
+        return f"Dev error: {exc}"
+
+
+def _verify_commands(folder: Path) -> list[tuple[str, str]]:
+    """Pick the project's own build/test commands. Fixed strings only."""
+    checks: list[tuple[str, str]] = []
+    package = folder / "package.json"
+    if package.is_file():
+        try:
+            data = json.loads(package.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        scripts = data.get("scripts") if isinstance(data, dict) else None
+        scripts = scripts if isinstance(scripts, dict) else {}
+        if "typecheck" in scripts:
+            checks.append(("typecheck", "npm run typecheck"))
+        elif (folder / "tsconfig.json").is_file():
+            checks.append(("typecheck", "npx tsc --noEmit"))
+        if "build" in scripts:
+            checks.append(("build", "npm run build"))
+        if "test" in scripts:
+            if (folder / "node_modules" / "vitest").is_dir():
+                checks.append(("test", "npx vitest run"))
+            elif (folder / "node_modules" / "jest").is_dir():
+                checks.append(("test", "npx jest --ci --runInBand"))
+    if (folder / "Cargo.toml").is_file():
+        checks.append(("rust", "cargo check"))
+    if (folder / "go.mod").is_file():
+        checks.append(("go", "go build ./..."))
+    python_markers = (
+        (folder / "pyproject.toml").is_file()
+        or (folder / "pytest.ini").is_file()
+        or (folder / "tests").is_dir()
+    )
+    import importlib.util
+
+    has_pytest = importlib.util.find_spec("pytest") is not None
+    has_unittest = bool(
+        list(folder.glob("test_*.py")) or list(folder.glob("*_test.py"))
+    )
+    if has_pytest and python_markers:
+        checks.append(
+            ("python-tests", f'"{sys.executable}" -m pytest -q')
+        )
+    elif has_unittest:
+        checks.append(
+            ("python-tests", f'"{sys.executable}" -m unittest discover -q')
+        )
+    return checks
+
+
+async def verify_tool(args: dict[str, Any]) -> str:
+    """Build/typecheck/test a project and report what actually passed."""
+    raw = str(args.get("path") or "").strip()
+    folder = _absolute_path(raw) if raw else WORKSPACE
+    if not folder.is_dir():
+        return f"Folder not found: {folder}"
+    checks = _verify_commands(folder)
+    if not checks:
+        return (
+            f"No build or test configuration found in {folder}. "
+            "Supported: package.json scripts, tsconfig, Cargo.toml, go.mod, "
+            "pytest/unittest."
+        )
+    lines = [f"Verifying {folder}"]
+    passed = 0
+    for label, command in checks:
+        started = time.monotonic()
+        try:
+            result = await _run_process(
+                command, cwd=folder, timeout=180, shell=True
+            )
+            output = (result.stdout + result.stderr).strip()
+            ok = result.returncode == 0
+            elapsed = time.monotonic() - started
+            lines.append(
+                f"[{'PASS' if ok else 'FAIL'}] {label}: {command} "
+                f"({elapsed:.1f}s)"
+            )
+            if output:
+                lines.append(output[-1200:])
+            passed += 1 if ok else 0
+        except subprocess.TimeoutExpired:
+            lines.append(f"[FAIL] {label}: timed out after 180s")
+        except OSError as exc:
+            lines.append(f"[FAIL] {label}: {exc}")
+    lines.append(f"Result: {passed}/{len(checks)} checks passed.")
+    return "\n".join(lines)
+
+
+async def code_task_tool(args: dict[str, Any], context: dict[str, Any]) -> str:
+    """Run the opencode coding agent non-interactively, then optionally verify."""
+    task = str(args.get("task") or "").strip()
+    if not task:
+        return "A coding task is required."
+    raw = str(args.get("path") or "").strip()
+    folder = _absolute_path(raw) if raw else WORKSPACE
+    if not folder.is_dir():
+        return f"Folder not found: {folder}"
+    agent = str(args.get("agent") or "opencode").strip().lower()
+    if agent != "opencode":
+        return (
+            "Only opencode supports non-interactive code_task on this machine. "
+            "Use dev with agent=freebuff for an interactive session."
+        )
+    executable = shutil.which("opencode")
+    if executable is None:
+        return "opencode is not installed or not on PATH."
+    allowed = await request_confirm(
+        "Run the coding agent?",
+        f"Folder: {folder}\n\nTask: {task[:700]}",
+        context.get("ws"),
+        context.get("ask_id"),
+    )
+    if not allowed:
+        return "Denied by user. The coding agent was not started."
+    command = [executable, "run", "--auto", task]
+    try:
+        result = await _run_process(command, cwd=folder, timeout=300)
+    except subprocess.TimeoutExpired:
+        return "Coding agent timed out after 300 seconds."
+    except OSError as exc:
+        return f"Coding agent failed to start: {exc}"
+    output = (result.stdout + result.stderr).strip()
+    summary = (
+        f"Coding agent exited with {result.returncode}.\n"
+        f"{(output[-4000:] or 'No output.')}"
+    )
+    if args.get("verify"):
+        summary += "\n\n" + await verify_tool({"path": str(folder)})
+    return summary
+
+
+SOCIAL_COMPOSERS = {
+    "linkedin": "https://www.linkedin.com/feed/?shareActive=true",
+    "x": "https://x.com/compose/post",
+    "instagram": "https://www.instagram.com/",
+    "facebook": "https://www.facebook.com/",
+    "wordpress": "https://wordpress.com/post",
+}
+
+
+def _copy_to_clipboard(text: str) -> None:
+    subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$input | Set-Clipboard",
+        ],
+        input=text,
+        text=True,
+        timeout=10,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+async def social_tool(args: dict[str, Any]) -> str:
+    platform = str(args.get("platform") or "").strip().lower()
+    text = str(args.get("text") or "").strip()
+    url = SOCIAL_COMPOSERS.get(platform)
+    if url is None:
+        return "Supported platforms: " + ", ".join(sorted(SOCIAL_COMPOSERS))
+    try:
+        if text:
+            await asyncio.to_thread(_copy_to_clipboard, text)
+        opened = await open_url(url)
+    except Exception as exc:
+        return f"Social error: {exc}"
+    return (
+        f"{opened} The draft is on the clipboard ({len(text)} characters). "
+        "Review it and click Post; I do not publish automatically."
+    )
+
+
+def capabilities_tool() -> str:
+    def available(module: str) -> bool:
+        try:
+            __import__(module)
+            return True
+        except Exception:
+            return False
+
+    active = current_client()
+    return json.dumps(
+        {
+            "tools": sorted(TOOL_NAMES),
+            "word": available("docx"),
+            "powerpoint": available("pptx"),
+            "excel": available("openpyxl"),
+            "email": mail_configured(),
+            "web": True,
+            "research": True,
+            "codingAgent": ["opencode", "freebuff"],
+            "ttsEngine": (os.environ.get("JARVIS_TTS_ENGINE") or "edge").lower(),
+            "ttsVoice": _voice_for("english"),
+            "provider": active.get("name", "none"),
+            "model": active.get("model", ""),
+            "workspace": str(WORKSPACE),
+            "faceLock": bool(
+                FACE_AUTH is not None and FACE_AUTH.lock_active()
+            ),
+        },
+        ensure_ascii=False,
+    )
+
+
 async def execute_tool(name: str, args: dict[str, Any], context: dict[str, Any]) -> str:
     if name in {"task_add", "task_list", "task_complete"}:
         return await task_tool(name, args, context)
     if name in {"memory_add", "memory_list", "memory_delete"}:
         return await memory_tool(name, args, context)
+    if name in {"skill_create", "skill_list", "skill_run", "skill_delete"}:
+        return await skill_tool(name, args, context)
     if name == "clock":
         return datetime.now().astimezone().strftime("%A, %d %B %Y %H:%M:%S")
     if name == "web_search":
@@ -2166,6 +2986,24 @@ async def execute_tool(name: str, args: dict[str, Any], context: dict[str, Any])
         return await open_app(str(args.get("name", "")), str(args.get("path", "")))
     if name == "files":
         return await file_tool(args, context)
+    if name == "word":
+        return await word_tool(args, context)
+    if name == "ppt":
+        return await ppt_tool(args, context)
+    if name == "email":
+        return await email_tool(args, context)
+    if name == "research":
+        return await research_tool(args)
+    if name == "dev":
+        return await dev_tool(args)
+    if name == "verify":
+        return await verify_tool(args)
+    if name == "code_task":
+        return await code_task_tool(args, context)
+    if name == "social":
+        return await social_tool(args)
+    if name == "capabilities":
+        return capabilities_tool()
     if name == "excel":
         return await excel_tool(args, context)
     if name == "disk_migrate":
@@ -2309,6 +3147,11 @@ def _voice_for(text: str) -> str:
     )
 
 
+def _tts_cache_identity(text: str) -> str:
+    engine = (os.environ.get("JARVIS_TTS_ENGINE") or "edge").strip().lower()
+    return f"{engine}|{_voice_for(text)}"
+
+
 async def _render_sapi(text: str, output: Path) -> None:
     text_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
     path_b64 = base64.b64encode(str(output).encode("utf-8")).decode("ascii")
@@ -2331,17 +3174,19 @@ async def _render_sapi(text: str, output: Path) -> None:
 
 
 async def _render_tts(text: str, output: Path) -> tuple[bytes, str, str]:
-    engine = os.environ.get("JARVIS_TTS_ENGINE", "edge").lower()
+    engine = (os.environ.get("JARVIS_TTS_ENGINE") or "edge").strip().lower()
     if engine != "sapi":
         try:
             import edge_tts
 
+            # A slower, lower delivery is what makes the free British voice
+            # read as JARVIS rather than as a generic narrator.
             async with _tts_semaphore:
                 await edge_tts.Communicate(
                     text,
                     _voice_for(text),
-                    rate="+5%",
-                    pitch="-4Hz",
+                    rate=os.environ.get("JARVIS_TTS_RATE", "-4%"),
+                    pitch=os.environ.get("JARVIS_TTS_PITCH", "-10Hz"),
                 ).save(str(output))
             if output.stat().st_size > 100:
                 return output.read_bytes(), "audio/mpeg", f"edge:{_voice_for(text)}"
@@ -2350,6 +3195,70 @@ async def _render_tts(text: str, output: Path) -> tuple[bytes, str, str]:
     wav_output = output.with_suffix(".wav")
     await _render_sapi(text, wav_output)
     return wav_output.read_bytes(), "audio/wav", "sapi" if engine == "sapi" else "sapi-fallback"
+
+
+def _pending_task_summary(limit: int = 5) -> list[dict[str, Any]]:
+    try:
+        tasks = TASKS.list(limit=limit)
+    except Exception:
+        return []
+    return [{"id": t.get("id"), "title": t.get("title"), "dueAt": t.get("due_at"), "priority": t.get("priority")} for t in tasks]
+
+
+async def health_handler(_request: web.Request) -> web.Response:
+    client_diag = _client_diag or {}
+    voice_diag = client_diag.get("voice")
+    stt_running = isinstance(voice_diag, dict) and voice_diag.get("running") is True
+    active = current_client()
+    try:
+        task_count = TASKS.count()
+        memory_count = MEMORIES.count()
+    except sqlite3.Error:
+        task_count = 0
+        memory_count = 0
+    try:
+        skill_count = len(SKILLS.list(limit=200))
+    except Exception:
+        skill_count = 0
+    try:
+        face_status = (
+            FACE_AUTH.store.status("owner-sface-v1")
+            if FACE_AUTH is not None
+            else {"samples": 0, "lastEnrolledAt": None}
+        )
+    except Exception:
+        face_status = {"samples": 0, "lastEnrolledAt": None}
+    return web.json_response(
+        {
+            "ok": True,
+            "tts": True,
+            "ttsEngine": (os.environ.get("JARVIS_TTS_ENGINE") or "edge").lower(),
+            "ttsVoice": _voice_for("english"),
+            "stt": stt_running,
+            "provider": active.get("name", "none") if active else "none",
+            "model": active.get("model", "") if active else "",
+            "providers": [c["name"] for c in _chain],
+            "localOnly": len([c for c in _chain if not c.get("local")]) == 0,
+            "taskDb": str(DB_PATH),
+            "tasks": task_count,
+            "memory": {
+                "activeTasks": task_count,
+                "savedMemories": memory_count,
+                "savedSkills": skill_count,
+                "database": str(DB_PATH),
+            },
+            "reminders": {"pendingTasks": _pending_task_summary()},
+            "faceAuth": {
+                "available": FACE_AUTH is not None and FACE_AUTH.recognition_available(),
+                "enrolled": face_status.get("samples", 0) > 0,
+                "samples": face_status.get("samples", 0),
+                "lastEnrolledAt": face_status.get("lastEnrolledAt"),
+            },
+            "fullOs": FULL_OS,
+            "workspace": str(WORKSPACE),
+            "ui": _safe_diag(client_diag),
+        }
+    )
 
 
 async def tts_handler(request: web.Request) -> web.Response:
@@ -2379,7 +3288,7 @@ async def tts_handler(request: web.Request) -> web.Response:
     if len(hits) >= 30:
         return web.Response(status=429, text="too many speech requests", headers=headers)
     hits.append(now)
-    cache_key = f"{os.environ.get('JARVIS_TTS_ENGINE', 'edge')}|{_voice_for(text)}|{text}"
+    cache_key = f"{_tts_cache_identity(text)}|{text}"
     cached = _tts_cache.get(cache_key)
     if cached:
         _tts_cache.move_to_end(cache_key)
@@ -2404,41 +3313,228 @@ async def tts_handler(request: web.Request) -> web.Response:
         output.with_suffix(".wav").unlink(missing_ok=True)
 
 
-async def health_handler(_request: web.Request) -> web.Response:
-    client = current_client()
-    data = {
-        "ok": True,
-        "tts": True,
-        "stt": False,
-        "provider": client["name"],
-        "model": client["model"],
-        "offline": bool(client["local"]),
-        "chain": [candidate["name"] for candidate in _chain],
-        "ttsEngine": _last_tts_engine,
-        "voice": (
-            "sapi"
-            if os.environ.get("JARVIS_TTS_ENGINE", "edge").lower() == "sapi"
-            else f"{os.environ.get('JARVIS_EN_VOICE', 'en-GB-RyanNeural')} (English) / "
-            f"{os.environ.get('JARVIS_UR_VOICE', 'ur-IN-SalmanNeural')} (Urdu)"
-        ),
-        "fullOs": FULL_OS,
-        "client": _client_diag,
-        "memory": {
-            "activeTasks": TASKS.count(),
-            "savedMemories": MEMORIES.count(),
-            "database": str(DB_PATH),
-        },
-    }
-    return web.json_response(data)
+# ---------------------------------------------------------------------------
+# Media for panels and blades
+#
+# The interface rewrites every remote <img>/<video> source to one of these
+# routes so the page CSP can stay closed: the browser only ever asks this
+# machine for bytes. They were called for but never implemented, so every
+# picture and clip in a panel came back 404.
+# ---------------------------------------------------------------------------
+
+MEDIA_SUFFIX_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".avif": "image/avif",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".m4v": "video/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".pdf": "application/pdf",
+}
+MAX_LOCAL_MEDIA = 40 * 1024 * 1024
+MAX_REMOTE_IMAGE = 4 * 1024 * 1024
+MAX_REMOTE_MEDIA = 30 * 1024 * 1024
+MEDIA_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
+def _media_headers(origin: str) -> dict[str, str]:
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if origin:
+        headers.update({"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
+    return headers
+
+
+def _remote_url_allowed(url: str) -> bool:
+    """http(s) only, and never this machine's own services."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (
+        address.is_loopback
+        or address.is_private
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+    )
+
+
+async def file_media_handler(request: web.Request) -> web.Response:
+    """A media file from this machine's disk. Only media suffixes are served."""
+    origin = request.headers.get("Origin", "")
+    headers = _media_headers(origin)
+    if not local_origin(origin):
+        return web.Response(status=403, text="forbidden", headers=headers)
+    raw = request.query.get("path", "").strip()
+    if not raw:
+        return web.Response(status=400, text="path required", headers=headers)
+    path = _absolute_path(raw)
+    content_type = MEDIA_SUFFIX_TYPES.get(path.suffix.lower())
+    if content_type is None:
+        return web.Response(status=415, text="unsupported media type", headers=headers)
+    if is_protected_path(path):
+        return web.Response(status=403, text="forbidden", headers=headers)
+    try:
+        if not path.is_file():
+            return web.Response(status=404, text="not found", headers=headers)
+        if path.stat().st_size > MAX_LOCAL_MEDIA:
+            return web.Response(status=413, text="file too large", headers=headers)
+    except OSError:
+        return web.Response(status=404, text="not found", headers=headers)
+    return web.FileResponse(path, headers={**headers, "Content-Type": content_type})
+
+
+async def remote_media_handler(request: web.Request) -> web.Response:
+    """Proxy one remote image, video or audio file to the page."""
+    origin = request.headers.get("Origin", "")
+    headers = _media_headers(origin)
+    if not local_origin(origin):
+        return web.Response(status=403, text="forbidden", headers=headers)
+    url = request.query.get("url", "").strip()
+    if not _remote_url_allowed(url):
+        return web.Response(status=403, text="url not allowed", headers=headers)
+    image_only = request.path == "/img"
+    limit = MAX_REMOTE_IMAGE if image_only else MAX_REMOTE_MEDIA
+    prefixes = ("image/",) if image_only else ("image/", "video/", "audio/")
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=25, connect=8)) as session:
+            async with session.get(
+                url,
+                headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "*/*"},
+            ) as response:
+                if response.status >= 400:
+                    return web.Response(status=502, text="fetch failed", headers=headers)
+                content_type = (
+                    (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                )
+                if not content_type.startswith(prefixes):
+                    return web.Response(status=415, text="unsupported media", headers=headers)
+                declared = response.headers.get("Content-Length")
+                if declared and int(declared) > limit:
+                    return web.Response(status=413, text="media too large", headers=headers)
+                body = await response.content.read(limit + 1)
+    except (ClientError, asyncio.TimeoutError, OverflowError, ValueError):
+        return web.Response(status=502, text="fetch failed", headers=headers)
+    if len(body) > limit:
+        return web.Response(status=413, text="media too large", headers=headers)
+    return web.Response(body=body, content_type=content_type, headers=headers)
+
+
+def _readable_page(markup: str, base: str) -> str:
+    """A script-free copy of a page, with its links made absolute."""
+    markup = re.sub(r"(?is)<script\b.*?</script\s*>", "", markup)
+    markup = re.sub(r"(?is)<script\b[^>]*>", "", markup)
+    markup = re.sub(r"(?is)<(iframe|object|embed)\b.*?</\1\s*>", "", markup)
+    markup = re.sub(r"(?is)<(iframe|object|embed)\b[^>]*>", "", markup)
+    markup = re.sub(r"(?i)\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", markup)
+    tag = f'<base href="{html.escape(base, quote=True)}">'
+    if re.search(r"(?i)<head(\s[^>]*)?>", markup):
+        return re.sub(
+            r"(?i)<head(\s[^>]*)?>",
+            lambda match: match.group(0) + tag,
+            markup,
+            count=1,
+        )
+    # Pages without a head still need absolute links for their images and CSS.
+    return tag + markup
+
+
+async def page_handler(request: web.Request) -> web.Response:
+    """Serve one article inside the interface, stripped of its scripts."""
+    origin = request.headers.get("Origin", "")
+    headers = _media_headers(origin)
+    headers["Content-Security-Policy"] = (
+        "default-src 'none'; img-src http: https: data:; media-src http: https:; "
+        "style-src 'unsafe-inline' http: https:; font-src http: https: data:; "
+        "frame-src 'none'; script-src 'none'; form-action 'none'; base-uri http: https:"
+    )
+    if not local_origin(origin):
+        return web.Response(status=403, text="forbidden", headers=headers)
+    url = request.query.get("url", "").strip()
+    if not _remote_url_allowed(url):
+        return web.Response(status=403, text="url not allowed", headers=headers)
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=20, connect=8)) as session:
+            async with session.get(
+                url, headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "text/html,*/*"}
+            ) as response:
+                if response.status >= 400:
+                    return web.Response(status=502, text="fetch failed", headers=headers)
+                raw = await response.content.read(5 * 1024 * 1024 + 1)
+                charset = response.charset or "utf-8"
+                content_type = (response.headers.get("Content-Type") or "").lower()
+    except (ClientError, asyncio.TimeoutError, ValueError):
+        return web.Response(status=502, text="fetch failed", headers=headers)
+    if "html" not in content_type or len(raw) > 5 * 1024 * 1024:
+        return web.Response(status=415, text="not a readable page", headers=headers)
+    markup = raw.decode(charset, "replace")
+    return web.Response(text=_readable_page(markup, url), content_type="text/html", headers=headers)
+
+
+async def face_unavailable_status(_request: web.Request) -> web.Response:
+    """Called when face auth could not even be imported: nothing to lock."""
+    return web.json_response(
+        {
+            "ok": True,
+            "available": False,
+            "enrolled": False,
+            "lock": False,
+            "authenticated": True,
+            "samples": 0,
+            "lastEnrolledAt": None,
+        }
+    )
+
+
+async def face_unavailable_action(_request: web.Request) -> web.Response:
+    raise web.HTTPServiceUnavailable(
+        text=(
+            "Face authentication is unavailable on this machine"
+            + (f": {FACE_IMPORT_ERROR}" if FACE_IMPORT_ERROR else ".")
+        )
+    )
 
 
 def create_app() -> web.Application:
-    application = web.Application(client_max_size=2 * 1024 * 1024)
+    application = web.Application(client_max_size=8 * 1024 * 1024)
     application.router.add_get("/ws", websocket_handler)
     application.router.add_get("/", websocket_handler)
     application.router.add_route("*", "/tts", tts_handler)
+    application.router.add_get("/file", file_media_handler)
+    application.router.add_get("/img", remote_media_handler)
+    application.router.add_get("/media", remote_media_handler)
+    application.router.add_get("/page", page_handler)
     application.router.add_get("/health", health_handler)
     application.router.add_get("/health/", health_handler)
+    if FACE_AUTH is not None:
+        FACE_AUTH.add_routes(application)
+    else:
+        application.router.add_get("/face/status", face_unavailable_status)
+        application.router.add_post("/face/enroll", face_unavailable_action)
+        application.router.add_post("/face/auth", face_unavailable_action)
+        application.router.add_post("/face/reset", face_unavailable_action)
+        application.router.add_post("/face/bypass", face_unavailable_action)
     return application
 
 
@@ -2453,3 +3549,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+

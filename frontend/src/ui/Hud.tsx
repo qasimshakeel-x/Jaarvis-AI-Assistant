@@ -6,6 +6,7 @@ import { BladeSweep, Blades } from './Blades'
 import { Effects } from './Effects'
 import { Pointer } from './Pointer'
 import { GestureGuide } from './GestureGuide'
+import { CornerCam } from './CornerCam'
 
 const statusText: Record<Phase, string> = {
   offline: 'OFFLINE',
@@ -325,6 +326,7 @@ export function Hud() {
           say <b>“hello jarvis”</b> or <b>“wake up jarvis”</b> · <b>“sleep jarvis”</b> to stand by
           {voice && <> · voice: {voice.replace(/\(.*?\)/g, '').trim()}</>}
         </span>
+        <span className="hud-lock" style={{opacity:.45}}>VOICE ONLY</span>
       </footer>
 
       {/* Last, so a flash or a tear reads as being on the glass rather than
@@ -341,6 +343,7 @@ export function Hud() {
         </div>
       )}
       <GestureGuide live={gestures} />
+      <CornerCam />
     </div>
   )
 }

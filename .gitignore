@@ -1,4 +1,4 @@
-# API keys — never commit these
+﻿# API keys - never commit these
 keys.ps1
 add-key.ps1.local
 
@@ -8,9 +8,28 @@ frontend/dist/
 backend/.env
 backend/.env.*
 !backend/.env.example
-db/workspace-data/chrome-profile/
+db/workspace-data/chrome-profile*/
+db/workspace-data/disk-migrate-log.txt
+db/workspace-data/wake-test.wav
 db/workspace-data/shots/
+db/workspace-data/voice-samples/
+db/workspace-data/*.docx
+db/workspace-data/*.xlsx
+db/workspace-data/*.pptx
+db/workspace-data/*.csv
+db/face-models/
 *.sqlite3
 *.sqlite3-*
 temp/
 *.log
+__pycache__/
+*.pyc
+*.tmp
+*.bak
+*.old
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

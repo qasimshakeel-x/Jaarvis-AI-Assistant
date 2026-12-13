@@ -78,12 +78,22 @@ export function watchCapture(fn: (req: CaptureRequest) => Promise<CaptureResult>
 export type ConfirmRequest = { id: string; title: string; detail: string }
 
 let onConfirm: ((req: ConfirmRequest) => void) | null = null
+/** Requests still waiting for an answer, so the voice loop can accept short
+ *  replies like "yes" / "no" instead of dropping them as fragments. */
+const pendingConfirmIds = new Set<string>()
+export function hasPendingConfirm(): boolean {
+  return pendingConfirmIds.size > 0
+}
 export function watchConfirm(fn: (req: ConfirmRequest) => void) {
-  onConfirm = fn
+  onConfirm = (req) => {
+    pendingConfirmIds.add(req.id)
+    fn(req)
+  }
 }
 
 /** Answer a permission request. The bridge times it out if we never reply. */
 export function replyConfirm(id: string, approved: boolean) {
+  pendingConfirmIds.delete(id)
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'confirm_reply', id, approved }))
   }
@@ -120,6 +130,35 @@ export function watchConnection(fn: (state: ConnectionState) => void) {
   onConnection = fn
 }
 
+/**
+ * The bridge refused the socket because this page has no valid face session.
+ *
+ * That happens after the bridge restarts (its sessions live in memory) or when
+ * a scan is older than its 12-hour lifetime. The page cannot fix it on its own:
+ * only a reload runs the face gate again. Without this signal the only message
+ * the user saw said the bridge was not running, which is the opposite of true.
+ */
+let onSessionLost: (() => void) | null = null
+let sessionLostReported = false
+export function watchSessionLost(fn: () => void) {
+  onSessionLost = fn
+}
+
+/** True when the bridge says the lock is on and this page is not verified. */
+async function faceSessionEnded(): Promise<boolean> {
+  try {
+    const res = await fetch('/face/status', { cache: 'no-store' })
+    if (!res.ok) return false
+    const data = (await res.json()) as {
+      lock?: boolean
+      authenticated?: boolean
+    }
+    return Boolean(data.lock) && data.authenticated !== true
+  } catch {
+    return false
+  }
+}
+
 export function isConnected(): boolean {
   return socket?.readyState === WebSocket.OPEN
 }
@@ -149,8 +188,22 @@ const RECONNECT_BASE_MS = 500
 const RECONNECT_MAX_MS = 15000
 let attempt = 0
 let reconnectTimer = 0
+let closedForGood = false
+
+/** The page is going away — no point dialling again from a dead document. */
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    closedForGood = true
+    clearTimeout(reconnectTimer)
+  })
+  // A page restored from the back/forward cache is live again and must dial.
+  window.addEventListener('pageshow', () => {
+    closedForGood = false
+  })
+}
 
 function scheduleReconnect() {
+  if (closedForGood) return
   clearTimeout(reconnectTimer)
   const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS)
   attempt += 1
@@ -182,6 +235,7 @@ function dispatch(ws: WebSocket) {
         .map((s) => (typeof s === 'string' ? s : (s.name ?? '')))
         .filter(Boolean)
       onServers?.(servers)
+      sessionLostReported = false
       firstReady.resolve()
     } else if (msg.type === 'panel' && msg.panel) {
       onPanel?.(msg.panel)
@@ -296,8 +350,19 @@ function connect(): Promise<WebSocket> {
       if (socket === ws) {
         socket = null
         onConnection?.('lost')
-        scheduleReconnect()
       }
+      // Retry after EVERY close, including a rejected handshake. This used to
+      // run only when a live socket closed, so a bridge that was restarting
+      // during the first dial left the UI disconnected for the life of the
+      // page — the one case the backoff above exists for.
+      if (socket !== ws && !sessionLostReported) {
+        void faceSessionEnded().then((ended) => {
+          if (!ended) return
+          sessionLostReported = true
+          onSessionLost?.()
+        })
+      }
+      scheduleReconnect()
     }
   })
 

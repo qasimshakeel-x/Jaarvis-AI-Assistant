@@ -135,6 +135,7 @@ class BrowserOperationTests(unittest.IsolatedAsyncioTestCase):
         connection = MagicMock()
         connection.send = AsyncMock(
             side_effect=[
+                {},
                 {"result": {"value": "NO_SEARCH_FIELD"}},
                 {},
             ]
@@ -145,7 +146,10 @@ class BrowserOperationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("current tab", result)
         open_target.assert_awaited_once_with("")
-        calls = connection.send.await_args_list
+        calls = [
+            call for call in connection.send.await_args_list
+            if call.args[0] != "Page.bringToFront"
+        ]
         self.assertEqual(calls[1].args[0], "Page.navigate")
         self.assertIn("www.google.com/search?q=YouTube", calls[1].args[1]["url"])
         connection.close.assert_awaited_once()
@@ -163,7 +167,11 @@ class BrowserOperationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Typed", result)
         self.assertEqual(
-            [call.args[0] for call in connection.send.await_args_list],
+            [
+                call.args[0]
+                for call in connection.send.await_args_list
+                if call.args[0] != "Page.bringToFront"
+            ],
             ["Runtime.evaluate"],
         )
         connection.close.assert_awaited_once()
@@ -181,7 +189,11 @@ class BrowserOperationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result.startswith("Browser error:"))
         self.assertEqual(
-            [call.args[0] for call in connection.send.await_args_list],
+            [
+                call.args[0]
+                for call in connection.send.await_args_list
+                if call.args[0] != "Page.bringToFront"
+            ],
             ["Runtime.evaluate"],
         )
         connection.close.assert_awaited_once()
@@ -226,6 +238,26 @@ class BrowserOperationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "Closed tab: YouTube")
         session.get.assert_called_once_with("http://127.0.0.1:9222/json/close/youtube")
 
+    async def test_search_in_a_fresh_chrome_opens_a_new_tab(self) -> None:
+        with (
+            patch.object(
+                server.CDPConnection,
+                "open",
+                side_effect=RuntimeError(
+                    "No browser tab is available. The JARVIS interface tab is not a browser target."
+                ),
+            ),
+            patch.object(
+                server,
+                "_create_browser_tab",
+                new=AsyncMock(return_value={"url": "https://www.google.com/search?q=YouTube"}),
+            ) as create,
+        ):
+            result = await server.browser_tool({"action": "search", "text": "YouTube"})
+
+        self.assertIn("new tab", result)
+        create.assert_awaited_once_with("https://www.google.com/search?q=YouTube")
+
 
 class DirectBrowserCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_roman_urdu_search_executes_without_waiting_for_a_provider(self) -> None:
@@ -258,6 +290,40 @@ class DirectBrowserCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         chat.assert_not_awaited()
         self.assertIn("موجودہ ٹیب", websocket.frames[0]["delta"])
+        self.assertEqual(websocket.frames[-1]["type"], "done")
+
+    async def test_failed_direct_browser_action_falls_back_to_the_brain(self) -> None:
+        class FakeWebSocket:
+            closed = False
+
+            def __init__(self) -> None:
+                self.frames = []
+
+            async def send_json(self, frame) -> None:
+                self.frames.append(frame)
+
+        async def fake_chat(_client, _messages, on_delta):
+            await on_delta("یہاں تازہ خبریں ہیں۔")
+            return "یہاں تازہ خبریں ہیں۔", []
+
+        websocket = FakeWebSocket()
+        with (
+            patch.object(
+                server,
+                "browser_tool",
+                new=AsyncMock(
+                    return_value="Browser error: No browser tab is available."
+                ),
+            ),
+            patch.object(server, "chat_turn", side_effect=fake_chat) as chat,
+            patch.object(server, "current_client", return_value={"local": True}),
+        ):
+            await run_turn(websocket, Turn(ask_id="test"), "youtube search karo")
+
+        chat.assert_awaited_once()
+        self.assertIn(
+            "تازہ خبریں", "".join(f.get("delta", "") for f in websocket.frames)
+        )
         self.assertEqual(websocket.frames[-1]["type"], "done")
 
 

@@ -21,6 +21,11 @@ export const localSttDiag = {
   lastText: '',
 }
 
+const SPEECH_START_RMS = 0.01
+const SPEECH_CONTINUE_RMS = 0.008
+const SPEECH_SILENCE_MS = 900
+const PRE_ROLL_MS = 250
+
 if (typeof window !== 'undefined') {
   ;(window as unknown as Record<string, unknown>).__localStt = localSttDiag
 }
@@ -120,9 +125,22 @@ export function startLocalMic(
   let node: ScriptProcessorNode | null = null
   let recording = false
   let chunks: Float32Array[] = []
+  let preRoll: Float32Array[] = []
+  let preRollSamples = 0
   let samples = 0
   let lastVoice = 0
   let busy = false
+
+  const resumeAudio = () => {
+    if (stopped || ctx?.state !== 'suspended') return
+    void ctx.resume().catch((err: unknown) => {
+      if (!stopped) {
+        onError(
+          `Local microphone audio could not resume: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    })
+  }
 
   const finish = async () => {
     if (busy || !chunks.length) return
@@ -168,21 +186,34 @@ export function startLocalMic(
     const now = performance.now()
 
     if (!recording) {
-      if (rms > 0.02) {
+      if (rms > SPEECH_START_RMS) {
         recording = true
-        chunks = [frame]
-        samples = frame.length
+        chunks = [...preRoll, frame]
+        samples = preRollSamples + frame.length
+        preRoll = []
+        preRollSamples = 0
         lastVoice = now
+      } else {
+        preRoll.push(frame)
+        preRollSamples += frame.length
+        const maxPreRollSamples = Math.ceil(
+          ((ctx?.sampleRate ?? 16000) * PRE_ROLL_MS) / 1000,
+        )
+        while (preRollSamples > maxPreRollSamples) {
+          const oldest = preRoll.shift()
+          if (!oldest) break
+          preRollSamples -= oldest.length
+        }
       }
       return
     }
 
     chunks.push(frame)
     samples += frame.length
-    if (rms > 0.015) lastVoice = now
+    if (rms > SPEECH_CONTINUE_RMS) lastVoice = now
 
     const silence = now - lastVoice
-    if (silence > 700 || samples / (ctx?.sampleRate ?? 16000) > 12) void finish()
+    if (silence > SPEECH_SILENCE_MS || samples / (ctx?.sampleRate ?? 16000) > 12) void finish()
   }
 
   const begin = async () => {
@@ -191,7 +222,10 @@ export function startLocalMic(
       // the first, which kills the analyser and the browser recogniser.
       stream = await getMic()
       ctx = new AudioContext()
-      if (ctx.state === 'suspended') void ctx.resume()
+      window.addEventListener('pointerdown', resumeAudio)
+      window.addEventListener('keydown', resumeAudio)
+      window.addEventListener('touchstart', resumeAudio)
+      resumeAudio()
       const source = ctx.createMediaStreamSource(stream)
       node = ctx.createScriptProcessor(4096, 1, 1)
       node.onaudioprocess = pump
@@ -213,11 +247,20 @@ export function startLocalMic(
   return {
     stop: () => {
       stopped = true
+      window.removeEventListener('pointerdown', resumeAudio)
+      window.removeEventListener('keydown', resumeAudio)
+      window.removeEventListener('touchstart', resumeAudio)
       try { node?.disconnect() } catch { /* noop */ }
       // The stream belongs to audio.ts — stopping its tracks would also kill
       // the analyser and every other listener.
-      try { void ctx?.close() } catch { /* noop */ }
+      if (ctx && ctx.state !== 'closed') {
+        void ctx.close().catch((err: unknown) => {
+          if (ctx?.state !== 'closed') {
+            console.warn('[jarvis] local speech audio context could not close:', err)
+          }
+        })
+      }
     },
-    live: () => !stopped && Boolean(stream),
+    live: () => !stopped && Boolean(stream && ctx?.state === 'running'),
   }
 }

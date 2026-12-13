@@ -41,6 +41,7 @@ if ([int]$pythonParts[0] -lt 3 -or ([int]$pythonParts[0] -eq 3 -and [int]$python
 # --- voice + machine access -------------------------------------------------
 # Free Microsoft neural voice: deep British male, close to the JARVIS character.
 # Falls back to Windows SAPI automatically when there is no internet.
+# Free Microsoft neural voice (Ryan, British male); SAPI only when offline.
 $env:JARVIS_TTS_ENGINE   = 'edge'
 $env:JARVIS_EN_VOICE     = 'en-GB-RyanNeural'
 $env:JARVIS_UR_VOICE     = 'ur-IN-SalmanNeural'
@@ -73,6 +74,31 @@ $brain = Start-Process -FilePath $python -ArgumentList @('-m', 'bridge.python_se
     -RedirectStandardError  (Join-Path $logDir 'jarvis-bridge.err.log') `
     -WindowStyle Hidden -PassThru
 
+# --- wait until the brain actually answers --------------------------------
+# Chrome used to open at once, so a bridge that had failed to start looked
+# identical to one that was still booting: a UI that never connects and no
+# message anywhere. Wait for /health and, on failure, show the reason.
+$bridgeOk = $false
+for ($i = 0; $i -lt 25; $i++) {
+    Start-Sleep -Milliseconds 600
+    if (-not $bridgeOk) {
+        try {
+            $probe = Invoke-WebRequest -Uri 'http://127.0.0.1:8787/health' -UseBasicParsing -TimeoutSec 2
+            if ($probe.StatusCode -eq 200) { $bridgeOk = $true; break }
+        } catch { }
+    }
+    if ($brain.HasExited) { break }
+}
+if (-not $bridgeOk) {
+    Write-Output "Bridge did not start. Log: $(Join-Path $logDir 'jarvis-bridge.err.log')"
+    $errLog = Join-Path $logDir 'jarvis-bridge.err.log'
+    if (Test-Path -LiteralPath $errLog) { Get-Content -LiteralPath $errLog -Tail 20 }
+    $outLog = Join-Path $logDir 'jarvis-bridge.out.log'
+    if (Test-Path -LiteralPath $outLog) { Get-Content -LiteralPath $outLog -Tail 20 }
+    exit 1
+}
+Write-Output 'Bridge health OK.'
+
 # --- start face if not already up -----------------------------------------
 $faceUp = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
 if (-not $faceUp) {
@@ -99,6 +125,13 @@ Start-Process 'C:\Program Files\Google\Chrome\Application\chrome.exe' -ArgumentL
     '--autoplay-policy=no-user-gesture-required',
     '--no-first-run',
     '--no-default-browser-check',
+    # Keep the hidden JARVIS tab (and controlled browser tabs) alive. Without
+    # these Chrome backgrounds the UI tab after the first external tab opens,
+    # its wake loop stalls, and CDP evaluate on a throttled player times out.
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling',
     # Chrome DevTools Protocol — lets the bridge control tabs, clicks and typing.
     # Chrome 136+ requires a non-default user-data-dir for remote debugging.
     '--remote-debugging-port=9222',
@@ -113,6 +146,6 @@ Write-Output "Workspace=$workspace"
 Write-Output "Database=$dbPath"
 Write-Output "FileScope=all drives (Windows/system files need approval)"
 Write-Output "Writes=ENABLED (agent can run shell/edit files; it should ask before acting)"
-Write-Output "Voice=$env:JARVIS_EN_VOICE (Edge neural) / $env:JARVIS_UR_VOICE (Urdu)"
+Write-Output "Voice=$env:JARVIS_EN_VOICE (free Edge neural) / $env:JARVIS_UR_VOICE (Urdu)"
 Write-Output "CDP=http://127.0.0.1:9222 (browser control enabled)"
 Write-Output "FullOS=enabled (Windows/system files need on-screen approval)"

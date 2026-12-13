@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 _TEMP_DIR = tempfile.TemporaryDirectory()
 _PREVIOUS_DB_PATH = os.environ.get("JARVIS_DB_PATH")
 os.environ["JARVIS_DB_PATH"] = str(Path(_TEMP_DIR.name) / "assistant.sqlite3")
 
+from bridge import python_server as server
 from bridge.python_server import (
     MEMORIES,
     TASKS,
@@ -187,6 +187,41 @@ class ConversationPersistenceTests(unittest.IsolatedAsyncioTestCase):
             {"type": "text", "delta": "Noted, sir.", "ask": None},
             ws.frames,
         )
+
+
+class HealthDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_health_reports_live_stt_and_redacts_nested_transcripts(self) -> None:
+        for running in (True, False):
+            diagnostics = {
+                "phase": "dormant",
+                "voice": {
+                    "running": running,
+                    "heard": "private transcript",
+                    "holding": "private fragment",
+                    "dropped": 'heard "private phrase" - not his name',
+                },
+            }
+            with (
+                patch.object(server, "_client_diag", diagnostics),
+                patch.object(server, "current_client", return_value={}),
+                patch.object(server.TASKS, "count", return_value=0),
+                patch.object(server.MEMORIES, "count", return_value=0),
+                patch.object(server.SKILLS, "list", return_value=[]),
+                patch.object(server, "_pending_task_summary", return_value=[]),
+                patch.object(
+                    server.FACE_AUTH.store,
+                    "status",
+                    return_value={"samples": 0, "lastEnrolledAt": None},
+                ),
+            ):
+                response = await server.health_handler(None)
+
+            payload = json.loads(response.text)
+            self.assertEqual(payload["stt"], running)
+            self.assertEqual(payload["ui"]["voice"]["running"], running)
+            self.assertNotIn("heard", payload["ui"]["voice"])
+            self.assertNotIn("holding", payload["ui"]["voice"])
+            self.assertNotIn("dropped", payload["ui"]["voice"])
 
 
 def tearDownModule() -> None:

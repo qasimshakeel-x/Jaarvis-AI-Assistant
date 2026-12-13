@@ -50,6 +50,16 @@ task only after you explicitly say it is done and identify it by title or ID;
 
 ## Voice
 
+Everything below is free — no ElevenLabs or other paid key needed.
+
+1. **Edge** (`JARVIS_TTS_ENGINE=edge`) — free Microsoft neural voice, no key.
+   Default is **en-GB-RyanNeural**, a calm British male, the closest free match
+   to JARVIS. Urdu uses **ur-IN-SalmanNeural**. Adjust delivery with
+   `JARVIS_TTS_RATE` (default `-4%`) and `JARVIS_TTS_PITCH` (default `-10Hz`);
+   try other free voices such as `en-GB-ThomasNeural` or `en-AU-WilliamNeural`
+   via `JARVIS_EN_VOICE`.
+2. **SAPI** — offline Windows voice, used automatically when Edge is unreachable.
+
 - **Wake:** `hello jarvis`, `wake up jarvis`, `suno jarvis`, `جارویس`
 - **Talk:** English, Urdu or Roman Urdu
 - **Sleep:** `sleep jarvis`, `so jao jarvis`, `اللہ حافظ`
@@ -59,3 +69,22 @@ Chrome's Web Speech recognition falls back to local Whisper Tiny if it detects
 speech but receives no transcripts. The first fallback downloads the model;
 later runs use the local cache. Voice diagnostics are available from `/health`
 with transcripts redacted.
+
+## Face lock
+
+JARVIS does not mount until a face is verified in that page load. There is no
+voice-only unlock, no localStorage bypass and no fail-open timeout. The bridge
+socket also rejects clients without a valid face session.
+
+- First run: the gate offers **Enroll my face** (8 frames, stored locally).
+- Every reload asks for a face scan again, even if the session cookie is valid.
+- Broken camera / emergency only: set `JARVIS_FACE_LOCK=0` in `backend\.env`
+  and restart the bridge. Remove it again afterwards.
+- Enrollment is stored in the local SQLite database; no image leaves the machine.
+
+## Coding and verification
+
+- `code_task` runs `opencode run --auto` on a project after approval.
+- `verify` detects the project's own typecheck/build/test commands and reports
+  which ones actually passed. JARVIS is instructed never to claim a check
+  passed unless `verify` says so.

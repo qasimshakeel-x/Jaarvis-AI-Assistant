@@ -5,26 +5,46 @@
  */
 
 let stream: MediaStream | null = null
+let opening: Promise<MediaStream> | null = null
 let ctx: AudioContext | null = null
 let analyser: AnalyserNode | null = null
 let buf: Uint8Array | null = null
 
 export async function getMic(): Promise<MediaStream> {
   if (stream) return stream
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  })
-  return stream
+  if (opening) return opening
+  opening = navigator.mediaDevices
+    .getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    })
+    .then((s) => {
+      stream = s
+      return s
+    })
+    .finally(() => {
+      opening = null
+    })
+  return opening
 }
 
 export async function startAnalyser(): Promise<void> {
   if (analyser) return
   const s = await getMic()
   ctx = new AudioContext()
+  const resume = () => {
+    if (ctx?.state !== 'suspended') return
+    void ctx.resume().catch((err: unknown) => {
+      console.warn('[jarvis] microphone analyser could not resume:', err)
+    })
+  }
+  resume()
+  window.addEventListener('pointerdown', resume, { once: true })
+  window.addEventListener('keydown', resume, { once: true })
+  window.addEventListener('touchstart', resume, { once: true })
   const src = ctx.createMediaStreamSource(s)
   analyser = ctx.createAnalyser()
   analyser.fftSize = 512

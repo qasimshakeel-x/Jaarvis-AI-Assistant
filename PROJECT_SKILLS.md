@@ -27,7 +27,7 @@ Health check: `http://localhost:8787/health` · UI: `http://localhost:5173`
 - Tool result truncation (4000 chars) and history cap (40 messages) keep long turns bounded.
 - Streaming answers, per-ask ids, cancellation checks, and one final `done` frame per turn.
 
-## 3. Tool reference (17 tools)
+## 3. Tool reference (33 tools)
 
 | Tool | Action / params | What it does | Example voice command |
 |---|---|---|---|
@@ -58,9 +58,9 @@ Health check: `http://localhost:8787/health` · UI: `http://localhost:5173`
 |---|---|
 | Wake words | `hello jarvis`, `wake up jarvis`, `suno jarvis`, `جارویس`; sleep: `sleep jarvis`, `so jao jarvis`, `اللہ حافظ`. |
 | Language auto-switch | Roman-Urdu markers (`kya`, `hai`, `ho`, `kaise`, `batao`, `kholo`, `karo`, `se`, `pe`, `bajao`, `chalao`, `salam`, `shukriya`, …) or Urdu script → **proper Urdu-script reply**; pure English → English. Browser search/new-tab/close commands in common English and Roman Urdu are handled directly for lower latency. |
-| Speech input | Chrome Web Speech (`en-GB`) first. Lazy local Whisper Tiny (`@huggingface/transformers`) only after **10s of real mic speech with zero transcripts**; first use downloads ~40 MB, later cached. Shared mic stream (`getMic()`) avoids stream-stealing. |
+| Speech input | Chrome Web Speech (`en-GB`) first. On a browser speech-service network error, or zero transcripts for **10s of real mic speech**, lazy local Whisper Tiny (`@huggingface/transformers`) takes over; first utterance downloads ~40 MB if uncached. Both analyser and Whisper retry a suspended audio context after user interaction, and shared mic stream (`getMic()`) avoids stream-stealing. |
 | Guard / barge-in | Wake regex avoids false positives (`jarvis's` removed). In guard mode a substantive utterance interrupts cleanly; `interrupt` carries the ask id so the bridge cancels stale work and tools. |
-| Speech output | `edge-tts` via `python -m edge_tts`, rate `+5%`. English **en-GB-RyanNeural**, Urdu **ur-IN-SalmanNeural** (male). Audio cache with 24 MB byte budget, 3 parallel workers, 3 retries. Windows SAPI (`sapi-tts.ps1`) is offline-only fallback; Chrome `speechSynthesis` last resort. |
+| Speech output | Free **Edge** neural voice (`edge-tts`), no key: English **en-GB-RyanNeural**, Urdu **ur-IN-SalmanNeural** (male), rate `-4%`, pitch `-10Hz` to sound calm and JARVIS-like. Windows SAPI (`sapi-tts.ps1`) is the offline fallback; Chrome `speechSynthesis` last resort. Audio cache with 24 MB byte budget, 3 parallel workers. |
 | Sound effects | Web Audio cues, synthesized locally; cold-start cues queue and replay once audio is running. Blob URLs and media source nodes are revoked on cancel. |
 
 ## 5. Safety, security and UI
@@ -71,7 +71,7 @@ Health check: `http://localhost:8787/health` · UI: `http://localhost:5173`
 - `/health` diagnostics redact transcripts (`lastText`, `heard`, `holding`) on both client and bridge.
 - CDP Chrome launched with exact `--remote-allow-origins=http://localhost:5173`; launcher stops only JARVIS's own CDP Chrome, never all Chrome.
 - Index CSS has no remote font import; no IP leak to Google Fonts.
-- Frontend: reconnect-forever backoff + jitter, strict ask-id filtering, render error boundary with reload, 60fps level isolated in a leaf component, capped panel/transcript state.
+- Frontend: reconnect-forever backoff + jitter, strict ask-id filtering, render error boundary with reload, 60fps level isolated in a leaf component, capped panel/transcript state, and WebGL DPR capped at 1.25 with MSAA off to limit fill-rate load.
 - Build: `npm run build` passes; Whisper is a lazy chunk (initial JS ~1.54 MB vs 2.08 MB before).
 
 ## 6. Verified behaviour
@@ -136,3 +136,19 @@ Total already on D: ≈ **3.9 GB**. Windows/system folders were never touched.
 > *"Hello Jarvis"* → *"C drive ke programming folders scan karo"* → *"disk migration progress dikhao"* → *"youtube pe koi song 1:30 se bajao"* → *"tab band karo"*
 
 Approve/Deny modal appears for any Windows/system file or destructive command. `rollback` undoes a move if something looks wrong.
+
+## 10. Capability tools (2026-12)
+
+| Tool | What it does |
+|---|---|
+| `word` | Creates/appends/reads real `.docx` files (python-docx). `# ` = heading, `- ` = bullet. |
+| `ppt` | Creates/reads real `.pptx` decks (python-pptx). Slides are split by a `---` line; first line is the title. |
+| `email` | IMAP inbox/read and SMTP send using the standard library. Sending always needs the on-screen approval. Env: `JARVIS_EMAIL_ADDRESS`, `JARVIS_EMAIL_PASSWORD`, optional `JARVIS_IMAP_HOST/PORT`, `JARVIS_SMTP_HOST/PORT`. |
+| `research` | Reads several real web pages and returns titles, URLs and excerpts for news, fact-checking and "is this true" questions. |
+| `dev` | Opens VS Code, a terminal, or the `opencode`/`freebuff` coding agent in a project folder. |
+| `code_task` | Hands a task to `opencode run --auto` non-interactively, after on-screen/voice approval, and can chain `verify`. |
+| `verify` | Detects and runs the project's own typecheck/build/test commands (npm, tsc, cargo, go, pytest, unittest) and reports real PASS/FAIL results. |
+| `social` | Opens the LinkedIn/X/Instagram/Facebook/WordPress composer and copies the draft to the clipboard. It never publishes automatically. |
+| `capabilities` | Reports which tools/integrations are configured (Office libs, email, provider, face lock, workspace). |
+
+Starter skills (seeded once per version): morning briefing, youtube play, open app, web lookup, research brief, inbox triage, write word report, make slide deck, open project in vs code.

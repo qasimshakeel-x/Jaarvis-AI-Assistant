@@ -57,6 +57,11 @@ export function watchConnection(fn: (state: bridge.ConnectionState) => void): vo
   bridge.watchConnection(fn)
 }
 
+/** The bridge rejected this page because its face session is gone. */
+export function watchSessionLost(fn: () => void): void {
+  bridge.watchSessionLost(fn)
+}
+
 export function connectedLabels(): string[] {
   return bridge.bridgeServers()
 }

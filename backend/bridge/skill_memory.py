@@ -67,6 +67,111 @@ PARAMETER_KEYS = {
 
 NUMERIC_PARAMETER_NAMES = {"amount", "seconds", "start_seconds", "x", "y"}
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+# Installed once on a fresh database so a new user has something to say yes to.
+# Every entry is built from tools that already exist in the bridge, and the
+# parameter names are the ones the model is most likely to pass.
+DEFAULT_SKILLS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "morning briefing",
+        "description": "Read the time, pending tasks and saved memories in one pass.",
+        "steps": [
+            {"tool": "clock", "args": {}},
+            {"tool": "task_list", "args": {"limit": 5}},
+            {"tool": "memory_list", "args": {"limit": 10}},
+        ],
+        "parameters": [],
+    },
+    {
+        "name": "youtube play",
+        "description": "Search YouTube and play the top result.",
+        "steps": [
+            {"tool": "youtube_search", "args": {"query": "{query}"}},
+            {"tool": "youtube_play", "args": {"query": "{query}"}},
+        ],
+        "parameters": [
+            {"name": "query", "description": "What to play on YouTube.", "required": True}
+        ],
+    },
+    {
+        "name": "open app",
+        "description": "Launch a Windows app by name.",
+        "steps": [{"tool": "open_app", "args": {"name": "{name}"}}],
+        "parameters": [
+            {"name": "name", "description": "App to open.", "required": True}
+        ],
+    },
+    {
+        "name": "web lookup",
+        "description": "Search the public web for an answer or a link.",
+        "steps": [{"tool": "web_search", "args": {"query": "{query}"}}],
+        "parameters": [
+            {"name": "query", "description": "What to look up.", "required": True}
+        ],
+    },
+    {
+        "name": "research brief",
+        "description": "Research a topic across several real web pages and cite the sources.",
+        "steps": [{"tool": "research", "args": {"query": "{query}", "sources": 3}}],
+        "parameters": [
+            {"name": "query", "description": "Topic or question to research.", "required": True}
+        ],
+    },
+    {
+        "name": "inbox triage",
+        "description": "Read unread mail and highlight what needs attention.",
+        "steps": [{"tool": "email", "args": {"action": "inbox", "limit": 10}}],
+        "parameters": [],
+    },
+    {
+        "name": "write word report",
+        "description": "Create a real .docx report with a title, headings and bullets.",
+        "steps": [
+            {
+                "tool": "word",
+                "args": {
+                    "action": "create",
+                    "path": "{path}",
+                    "title": "{title}",
+                    "content": "{content}",
+                },
+            }
+        ],
+        "parameters": [
+            {"name": "path", "description": "Where to save the .docx.", "required": True},
+            {"name": "title", "description": "Report title.", "required": True},
+            {"name": "content", "description": "Body with '# ' headings and '- ' bullets.", "required": True},
+        ],
+    },
+    {
+        "name": "make slide deck",
+        "description": "Create a real .pptx deck from titled slides.",
+        "steps": [
+            {
+                "tool": "ppt",
+                "args": {
+                    "action": "create",
+                    "path": "{path}",
+                    "title": "{title}",
+                    "content": "{content}",
+                },
+            }
+        ],
+        "parameters": [
+            {"name": "path", "description": "Where to save the .pptx.", "required": True},
+            {"name": "title", "description": "Deck title.", "required": True},
+            {"name": "content", "description": "Slides separated by '---'.", "required": True},
+        ],
+    },
+    {
+        "name": "open project in vs code",
+        "description": "Open a project folder in VS Code.",
+        "steps": [{"tool": "dev", "args": {"action": "vscode", "path": "{path}"}}],
+        "parameters": [
+            {"name": "path", "description": "Project folder to open.", "required": True}
+        ],
+    },
+)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -341,6 +446,86 @@ class SkillStore:
             "SELECT * FROM skills WHERE id = ?", (skill_id,)
         ).fetchone()
         return self._row(row) if row is not None else None
+
+    def find(self, name: str) -> dict[str, Any] | None:
+        """Exact name/ID first, then a forgiving word-overlap match.
+
+        Skills are invoked by voice, so "morning brief" has to reach
+        "morning briefing" without the model knowing the stored spelling.
+        """
+        clean = " ".join(str(name).split()).strip()
+        if not clean:
+            return None
+        exact = self.get(clean) or self.get_by_name(clean)
+        if exact is not None:
+            return exact
+        lowered = clean.casefold()
+        words = set(re.findall(r"[a-z0-9]+", lowered))
+        if not words:
+            return None
+        best: dict[str, Any] | None = None
+        best_score = 0.0
+        for skill in self.list(limit=100):
+            haystack = f"{skill['name']} {skill['description']}".casefold()
+            if skill["name"].casefold() in lowered:
+                score = 1.0
+            else:
+                hay_words = set(re.findall(r"[a-z0-9]+", haystack))
+                matched = sum(
+                    1
+                    for word in words
+                    if word in hay_words
+                    or any(
+                        len(word) >= 3 and candidate.startswith(word)
+                        for candidate in hay_words
+                    )
+                )
+                score = matched / max(1, len(words))
+            if score > best_score:
+                best, best_score = skill, score
+        return best if best_score >= 0.6 else None
+
+    DEFAULT_VERSION = 2
+
+    def seed_defaults(self, version: int = DEFAULT_VERSION) -> list[dict[str, Any]]:
+        """Install missing starter skills once per version.
+
+        Versioned rather than "only when empty" so a new build can add skills to
+        an existing database without resurrecting ones the user deleted.
+        """
+        created: list[dict[str, Any]] = []
+        with self.connect() as connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS skill_meta ("
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            row = connection.execute(
+                "SELECT value FROM skill_meta WHERE key = 'defaults_version'"
+            ).fetchone()
+            current = int(row["value"]) if row is not None else 0
+        if current >= version:
+            return created
+        for spec in DEFAULT_SKILLS:
+            try:
+                if self.get_by_name(spec["name"]) is not None:
+                    continue
+                skill = self.create(
+                    spec["name"],
+                    spec["description"],
+                    spec["steps"],
+                    spec.get("parameters") or [],
+                    source="user",
+                )
+            except (ValueError, sqlite3.Error):
+                continue
+            created.append(skill)
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO skill_meta(key, value) VALUES('defaults_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(version),),
+            )
+        return created
 
     def count(self) -> int:
         with self.connect() as connection:

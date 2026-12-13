@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react'
 import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
-import { Ignition } from './ui/Ignition'
 import { Diagnostics } from './ui/Diagnostics'
 import { Confirm } from './ui/Confirm'
 import { useStore } from './store'
@@ -21,16 +20,18 @@ import {
   watchBlades,
   watchUi,
   watchConnection,
+  watchSessionLost,
   connectedLabels,
   sendDiag,
 } from './lib/brain'
-import { startAnalyser, micLevel } from './lib/audio'
+import { hasPendingConfirm } from './lib/bridge'
+import { getMic, startAnalyser, micLevel } from './lib/audio'
 
 /**
  * The conversation.
  *
- * This used to be a sequential loop — greet, await a capture, await an answer,
- * repeat — with the microphone opened and closed around each step. That shape
+ * This used to be a sequential loop â€” greet, await a capture, await an answer,
+ * repeat â€” with the microphone opened and closed around each step. That shape
  * cannot be interrupted: while it is awaiting the answer, nothing is listening,
  * so there is no way for the user to get a word in.
  *
@@ -49,17 +50,32 @@ const AWAIT_SPEECH_MS = 14000
 const FOLLOW_UP_MS = 11000
 
 /** Boot animation length; configurable for faster restarts. */
-const BOOT_MS = Number(import.meta.env.VITE_BOOT_MS) || 9200
+const BOOT_MS = Number(import.meta.env.VITE_BOOT_MS) || 3500
 
-/** Diagnostics are read by unauthenticated /health — keep transcripts out. */
+/** Diagnostics are read by unauthenticated /health â€” keep transcripts out. */
+/**
+ * Speech text never reaches /health: it has no authentication.
+ *
+ * The old filter looked only at the top level, and the text sits one level
+ * down — `voice.holding` is the last transcript and `tts.lastText` the last
+ * sentence spoken. Both were published. The same key rule now applies at every
+ * depth, with depth and length caps so nothing large can ride along.
+ */
+const PRIVATE_KEY = /text|transcript|phrase|holding/i
+
+const scrub = (value: unknown, depth = 0): unknown => {
+  if (depth > 3 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.slice(0, 24).map((item) => scrub(item, depth + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (PRIVATE_KEY.test(key)) continue
+    out[key] = scrub(item, depth + 1)
+  }
+  return out
+}
+
 const safeDiag = (v: unknown) =>
-  v && typeof v === 'object'
-    ? Object.fromEntries(
-        Object.entries(v as Record<string, unknown>)
-          .filter(([k]) => !/text|heard|transcript|phrase/i.test(k))
-          .slice(0, 24),
-      )
-    : null
+  v && typeof v === 'object' ? (scrub(v) as Record<string, unknown>) : null
 
 /** crypto.randomUUID needs a secure context, which a LAN address over plain
  *  http is not. Not worth failing a whole turn over an id. */
@@ -67,11 +83,11 @@ const newId = () =>
   globalThis.crypto?.randomUUID?.() ??
   `id${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
 
-/** The same mishearings voice.ts accepts for the wake word — otherwise a turn
+/** The same mishearings voice.ts accepts for the wake word â€” otherwise a turn
  *  that woke him as "travis" gets that word sent on to the model as a question. */
 const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv|جارویس|جاروس)'
 const ADDRESS = '(?:hello|wake\\s*up|wakeup|hey|hi|ok|okay|yo|suno|sun|jago|jag|are|bhai)?'
-/** A bare vocative — "Jarvis", "hello jarvis" — with nothing asked. */
+/** A bare vocative â€” "Jarvis", "hello jarvis" â€” with nothing asked. */
 const BARE_NAME = new RegExp(`^${ADDRESS}\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
 const LEADING_NAME = new RegExp(`^${ADDRESS}\\s*${NAME}(?![a-z])[\\s,.:!?-]*`, 'i')
@@ -173,7 +189,7 @@ export default function App() {
           if (!started) {
             started = true
             store.getState().setPhase('speaking')
-            // The answer arriving is what ends the tool phase — a timer would
+            // The answer arriving is what ends the tool phase â€” a timer would
             // clear the readout while a slow tool was still running.
             store.getState().setActiveTool(null)
             music.working(false)
@@ -192,7 +208,7 @@ export default function App() {
           store.getState().setActiveTool(name)
           sfx.play('tool')
           music.working(true)
-          // Say something the moment work starts — a tool can take ten seconds
+          // Say something the moment work starts â€” a tool can take ten seconds
           // and silence that long reads as a crash. Once per turn only; a
           // chain of five tools shouldn't produce five apologies.
           if (!filled && !started) {
@@ -232,11 +248,15 @@ export default function App() {
 
   /** What the voice loop should do with what it hears, derived from phase. */
   const mode = (): VoiceMode => {
+    // A permission request is open: accept short answers ("yes", "no", "haan")
+    // instead of dropping them as fragments while the answer is still playing.
+    if (hasPendingConfirm()) return 'command'
     switch (store.getState().phase) {
       case 'offline':
       case 'boot':
         return 'deaf'
       case 'dormant':
+        // Standby: only wake word activates Jarvis.
         return 'wake'
       case 'waking':
       case 'listening':
@@ -285,7 +305,7 @@ export default function App() {
   const onSpeechStart = () => {
     clearIdle()
     const phase = store.getState().phase
-    if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    if (phase === 'offline' || phase === 'boot') return
 
     const wasBusy =
       phase === 'thinking' || phase === 'tooling' || phase === 'speaking'
@@ -306,7 +326,10 @@ export default function App() {
 
   const clearRecoveredMicError = () => {
     const s = store.getState()
-    if (s.error === 'No microphone is reaching Chrome — check the input device.') {
+    if (
+      s.error === 'No microphone is reaching Chrome â€” check the input device.' ||
+      s.error?.startsWith('Speech service is unreachable')
+    ) {
       s.setError(null)
     }
   }
@@ -314,7 +337,14 @@ export default function App() {
   const onUtterance = (text: string) => {
     clearRecoveredMicError()
     const phase = store.getState().phase
-    if (phase === 'offline' || phase === 'boot' || phase === 'dormant') return
+    if (phase === 'offline' || phase === 'boot') return
+
+    // The permission modal listens for this and can consume a spoken approval
+    // before it is mistaken for a new question. Detail is mutated synchronously
+    // by the listener, so no await is needed here.
+    const spoken = { text, consumed: false }
+    window.dispatchEvent(new CustomEvent('jarvis:utterance', { detail: spoken }))
+    if (spoken.consumed) return
 
     if (SLEEP.test(text)) {
       goSleep()
@@ -370,6 +400,18 @@ export default function App() {
     store.getState().setError(message)
   }
 
+  const onVoiceRecovery = () => {
+    const error = store.getState().error
+    if (
+      error?.startsWith('Speech service is unreachable - switching to local listening.') ||
+      error?.startsWith('Microphone access denied') ||
+      error?.startsWith('No microphone available') ||
+      error?.startsWith('Microphone permission timed out')
+    ) {
+      store.getState().setError(null)
+    }
+  }
+
   // -- power on -------------------------------------------------------------
 
   const powerOn = async () => {
@@ -383,7 +425,7 @@ export default function App() {
     } catch (err) {
       // The guard must not outlive a failed boot. Audio unlock can be refused,
       // the microphone prompt dismissed, the bridge unreachable at the wrong
-      // moment — and with the flag still latched the ignition button was dead
+      // moment â€” and with the flag still latched the ignition button was dead
       // for the rest of the page, recoverable only by reloading. Reset it and
       // put the button back so the user can simply press it again.
       booting.current = false
@@ -401,12 +443,43 @@ export default function App() {
 
   const ignite = async () => {
     const s = store.getState()
+    // Paint the boot sequence straight away. It used to wait for the microphone
+    // permission prompt before the screen moved at all, which read as a freeze.
+    s.setPhase('boot')
 
-    // Move to boot FIRST. Audio unlock must never gate the voice loop: on a
-    // cold start (no click) Chrome can leave AudioContext.resume() pending
-    // indefinitely, which previously left the app on INITIALISE forever with
-    // no error and a dead recogniser. The mic uses SpeechRecognition, not the
-    // AudioContext, so listening works even before audio is unlocked.
+    // Get microphone permission INSIDE the user-gesture call stack (the
+    // INITIALISE click). Await it before anything else so the browser prompt is
+    // tied to the click and we don't fall into a stuck boot with a dead mic.
+    try {
+      await Promise.race([
+        getMic(),
+        new Promise<never>((_, rej) =>
+          setTimeout(
+            () =>
+              rej(
+                new Error(
+                  'Microphone permission timed out. Allow mic in browser site settings (lock icon) then click INITIALISE again.',
+                ),
+              ),
+            15000,
+          ),
+        ),
+      ])
+    } catch (err) {
+      // Do not abort the boot. A dismissed prompt, or a mic prompt that collided
+      // with the camera prompt the face gate had just shown, used to strand the
+      // whole page on OFFLINE with no way back but a reload — and a reload means
+      // another face scan. The voice loop retries the mic on its own; the rest
+      // of the interface is perfectly usable meanwhile.
+      console.warn('[jarvis] microphone not available yet:', err)
+      s.setError(
+        err instanceof Error
+          ? err.message
+          : 'Microphone access is required.',
+      )
+    }
+
+    // Move to boot after mic permission is granted.
     s.setPhase('boot')
     void sfx.unlockAudio()
     sfx.play('boot')
@@ -415,7 +488,20 @@ export default function App() {
     music.playBoot()
     music.startAmbient()
 
-    watchServers((servers) => store.getState().setConnected(servers))
+    watchServers((servers) => {
+      const s = store.getState()
+      // The socket is answering again, so a connection complaint that was set
+      // while it was down is stale. It used to sit in the HUD for the life of
+      // the page, reading as a fault that never went away.
+      if (
+        s.error?.startsWith('Bridge connection lost') ||
+        s.error?.startsWith('Bridge reconnected') ||
+        s.error?.startsWith('Cannot reach the bridge')
+      ) {
+        s.setError(null)
+      }
+      s.setConnected(servers)
+    })
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
 
@@ -448,21 +534,30 @@ export default function App() {
       }
     })
     // In bridge mode the conversation lives in the agent session, which is tied
-    // to the socket — so a drop silently wipes his memory while the transcript
+    // to the socket â€” so a drop silently wipes his memory while the transcript
     // on screen still shows it. Better to say so than to let him quietly forget.
     watchConnection((state) => {
       if (state === 'lost') {
-        store.getState().setError('Bridge connection lost — reconnecting.')
+        store.getState().setError('Bridge connection lost â€” reconnecting.')
       } else if (state === 'reconnected') {
         store
           .getState()
           .setError('Bridge reconnected. The previous conversation was not kept.')
       }
     })
+    // A rejected socket is not a dead bridge. Say what actually happened and
+    // what fixes it, instead of leaving "reconnecting" on screen for ever.
+    watchSessionLost(() => {
+      store
+        .getState()
+        .setError(
+          'Your face session ended (the bridge restarted or the scan expired). Reload the page to scan again.',
+        )
+    })
     const warming = warm().catch((err: Error) => s.setError(err.message))
 
-    // Long enough for the four-beat start-up sequence in Boot.tsx to play —
-    // status bar, rings, suit schematic, reactor power-up — before the live
+    // Long enough for the four-beat start-up sequence in Boot.tsx to play â€”
+    // status bar, rings, suit schematic, reactor power-up â€” before the live
     // interface takes over. Kept a touch under the boot cue so the music is
     // still rising as the reactor lands.
     await new Promise((r) => setTimeout(r, BOOT_MS)) // boot sequence
@@ -471,13 +566,13 @@ export default function App() {
 
     // The analyser is what makes the reactor pulse with your voice. It needs a
     // getUserMedia stream; speech recognition does not, and gets its own. So a
-    // failure here costs the animation and nothing else — saying "voice input
+    // failure here costs the animation and nothing else â€” saying "voice input
     // is unavailable" was both alarming and untrue.
     try {
       await startAnalyser()
     } catch {
       console.warn(
-        '[jarvis] no microphone stream — the reactor will not pulse with your ' +
+        '[jarvis] no microphone stream â€” the reactor will not pulse with your ' +
           'voice. Speech recognition is unaffected.',
       )
     }
@@ -492,31 +587,40 @@ export default function App() {
       onPartial,
       onUtterance,
       onError: onVoiceError,
+      onRecovery: onVoiceRecovery,
     })
 
-    store.getState().setPhase('dormant')
+    // After boot go to standby. Wake with "wake up Jarvis" / "hello Jarvis".
+    goDormant()
+    const greeting = createSpeaker()
+    speaker.current = greeting
+    greeting.say('Standing by, sir. Say wake up Jarvis when you need me.')
+    void greeting.end()
   }
 
-  // The ignition screen exists only to let the browser grant microphone access
-  // once. After that the wake phrase is the only way in.
+  // If auto-start was refused (autoplay policy, a dismissed mic prompt, or the
+  // bridge still booting), the first click anywhere retries once. Without this
+  // an offline phase was terminal until a full page reload.
+  useEffect(() => {
+    const retry = () => {
+      if (store.getState().phase === 'offline') void powerOn()
+    }
+    window.addEventListener('pointerdown', retry, { once: true })
+    window.addEventListener('keydown', retry, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', retry)
+      window.removeEventListener('keydown', retry)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  // If Chrome already has microphone permission (it does after the first
-  // successful run), skip the ignition screen entirely.
+  // Auto-start after face auth (no mic-click UI). The launcher opens Chrome with
+  // mic-permission flags; on normal browsers we still attempt and surface errors.
   useEffect(() => {
     if (store.getState().phase !== 'offline') return
     let cancelled = false
-    const autoStart = async () => {
-      // Try unconditionally. permissions.query() reports "prompt" in several
-      // Chrome builds even when the mic is usable, and waiting for "granted"
-      // left the app sitting on the ignition screen with a dead voice loop.
-      // getUserMedia itself asks for permission when needed; if it is refused,
-      // powerOn falls back to the ignition button.
-      if (!cancelled) void powerOn()
-    }
-    void autoStart()
-    return () => {
-      cancelled = true
-    }
+    const t = setTimeout(() => { if (!cancelled) void powerOn() }, 150)
+    return () => { cancelled = true; clearTimeout(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -532,6 +636,7 @@ export default function App() {
         voice: safeDiag(w.__voice),
         tts: safeDiag(w.__tts),
         localStt: safeDiag(w.__localStt),
+        visibility: document.visibilityState,
         at: Date.now(),
       })
     }, 1500)
@@ -574,7 +679,6 @@ export default function App() {
       <Boot />
       <Diagnostics />
       <Confirm />
-      <Ignition onStart={() => void powerOn()} />
     </>
   )
 }

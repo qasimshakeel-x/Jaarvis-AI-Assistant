@@ -39,7 +39,15 @@ if ($providers -notcontains $name) {
     throw "Unknown provider '$Provider'. Valid: $($providers -join ', ')"
 }
 
-$key = Read-Host "$name key paste karein (chhupa rahega)" -MaskInput
+# Windows PowerShell 5.1 has no -MaskInput on Read-Host (that arrived in
+# PowerShell 7), so the secure prompt below is the version that works on both.
+$secureKey = Read-Host "$name key paste karein (chhupa rahega)" -AsSecureString
+$keyPointer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+try {
+    $key = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($keyPointer)
+} finally {
+    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyPointer)
+}
 if ([string]::IsNullOrWhiteSpace($key)) { throw "Koi key nahi mili." }
 
 $keyName = "JARVIS_KEY_$($name.ToUpperInvariant())"

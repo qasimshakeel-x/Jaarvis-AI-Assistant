@@ -10,15 +10,15 @@ import { speakingNow } from './tts'
  * the microphone is still open while JARVIS is talking, so you can cut him off
  * the way you would cut off a person.
  *
- * The obvious design — one recogniser hunting for the wake word, a second one
+ * The obvious design â€” one recogniser hunting for the wake word, a second one
  * capturing the command, stopping the first to start the second because the
- * browser only hands out one at a time — is what this replaces. It works, but
+ * browser only hands out one at a time â€” is what this replaces. It works, but
  * nothing is listening during an answer, so barge-in is impossible, and every
  * restart leaves a quarter-second of deafness that eats whole wake words.
  *
  * Keeping the mic open costs one thing: JARVIS hears himself through the
- * speakers. That is handled here in text rather than in acoustics — see
- * `isEcho` — because the browser gives SpeechRecognition its own capture and
+ * speakers. That is handled here in text rather than in acoustics â€” see
+ * `isEcho` â€” because the browser gives SpeechRecognition its own capture and
  * won't let us put a canceller in front of it.
  */
 
@@ -35,7 +35,7 @@ export type VoiceMode =
 export type VoiceHandlers = {
   /** Read fresh on every result, so the app never has to re-subscribe. */
   mode: () => VoiceMode
-  /** Fired on his name, from a partial — waiting for endpointing feels slow.
+  /** Fired on his name, from a partial â€” waiting for endpointing feels slow.
    *  `trailing` is whatever followed it, so "Jarvis, what's the weather" is
    *  one breath rather than two turns. */
   onWake: (trailing: string) => void
@@ -47,6 +47,8 @@ export type VoiceHandlers = {
   onUtterance: (text: string) => void
   /** The recogniser is unusable. Distinct from the user saying nothing. */
   onError: (message: string) => void
+  /** Clear a recoverable engine error after a fallback starts successfully. */
+  onRecovery?: () => void
 }
 
 export type Voice = {
@@ -73,7 +75,7 @@ const WAKE_DEBOUNCE = 1500
  *
  * The alternates are not padding. "Jarvis" is not in a general dictation
  * model's high-frequency vocabulary, and Chrome routinely returns Travis,
- * Jervis, Jarvys or Java's for a perfectly clear utterance — every one of which
+ * Jervis, Jarvys or Java's for a perfectly clear utterance â€” every one of which
  * used to be silently discarded, so the wake word "just didn't work" with no
  * indication why. Better a rare false wake than a name that does not answer.
  */
@@ -104,7 +106,7 @@ function afterWake(text: string): string {
  *
  * The voice-activity detector is an energy gate, and energy is a fact about the
  * room rather than about the sentence. It ends a segment after a fixed quiet
- * gap, so "what's the weather in — " *pause* " — London" is two segments, two
+ * gap, so "what's the weather in â€” " *pause* " â€” London" is two segments, two
  * transcripts and, before this, two turns: the first one asking the model a
  * truncated question, the second arriving as a bare noun with no question left
  * to attach it to. People pause. They pause to think of the word, to look at
@@ -116,7 +118,7 @@ function afterWake(text: string): string {
  * turn fires only when the text looks finished AND the room has gone quiet.
  *
  * Crucially this costs nothing in the common case. A complete sentence with no
- * one speaking fires immediately — `holdFor` returns 0 — so the latency of an
+ * one speaking fires immediately â€” `holdFor` returns 0 â€” so the latency of an
  * ordinary question is exactly what it was. The waiting only happens when there
  * is a reason to wait.
  */
@@ -131,7 +133,7 @@ const CONTINUES =
   /\b(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither)$/i
 
 /** Trailing punctuation a transcriber emits mid-thought. */
-const TRAILS = /[,;:–—-]$/
+const TRAILS = /[,;:â€“â€”-]$/
 
 /**
  * A quiet gap this long with a finished-looking sentence ends the turn.
@@ -143,9 +145,9 @@ const TRAILS = /[,;:–—-]$/
  * more clause. Making it generous here is what would make every ordinary
  * question feel slow.
  */
-const SETTLE_MS = 250
+const SETTLE_MS = 120
 /** ...and this long when the sentence is plainly unfinished. */
-const CONTINUE_MS = 1600
+const CONTINUE_MS = 1200
 /**
  * Nothing is held longer than this in total. A ceiling rather than a timer:
  * without it, someone who ends every clause on "and" could hold a turn open
@@ -164,9 +166,9 @@ function holdFor(text: string): number {
   if (/[.!?]$/.test(text)) return 0
   if (TRAILS.test(text.trim())) return CONTINUE_MS
   if (CONTINUES.test(words[words.length - 1])) return CONTINUE_MS
-  // One or two words is usually the start of something, not the whole of it —
-  // except for the short commands that genuinely are complete.
-  if (words.length <= 2 && !OVERRIDE.test(text)) return CONTINUE_MS
+  // One or two words is often a complete command ("open chrome", "stop").
+  // Keep a small pause, but don't hold it as long as an unfinished sentence.
+  if (words.length <= 2 && !OVERRIDE.test(text)) return 450
   return SETTLE_MS
 }
 
@@ -175,7 +177,7 @@ type Assembler = {
   feed: (text: string, active: boolean) => void
   /** Send whatever is held right now, if anything. */
   flush: () => void
-  /** Throw away whatever is held — used when he stands down. */
+  /** Throw away whatever is held â€” used when he stands down. */
   cancel: () => void
   held: () => string
 }
@@ -212,7 +214,7 @@ function makeAssembler(h: {
       diag.holding = held
       clear()
 
-      // Already talking again. Decide nothing now — the next transcript is
+      // Already talking again. Decide nothing now â€” the next transcript is
       // part of this same sentence and will bring more of it.
       if (active) {
         timer = setTimeout(fire, MAX_HOLD_MS)
@@ -265,7 +267,7 @@ const OVERRIDE =
  *
  * This set is the difference between a usable filter and an infuriating one.
  * "What about the second one?" is a perfectly ordinary follow-up, and every
- * word in it is likely to appear somewhere in the answer it follows — so a
+ * word in it is likely to appear somewhere in the answer it follows â€” so a
  * naive bag-of-words match suppresses the user's real question as an echo.
  * Only distinctive words count as proof he is hearing himself.
  */
@@ -296,7 +298,7 @@ function isEcho(heard: string, spoken: string): boolean {
   const content = all.filter((w) => !STOP.has(w))
 
   // Nothing distinctive was said at all, so there is no strong evidence either
-  // way. Demand a total match before discarding it — the cost of dropping a
+  // way. Demand a total match before discarding it â€” the cost of dropping a
   // real question is much higher than the cost of one stray echo getting in.
   if (content.length < 2) {
     if (all.length < 2) return false
@@ -316,7 +318,7 @@ function isEcho(heard: string, spoken: string): boolean {
  * Live state of the voice loop, published on `window.__voice`.
  *
  * When someone says the wake word and nothing happens there are only a handful
- * of possible causes — the recogniser never started, it started and died, it is
+ * of possible causes â€” the recogniser never started, it started and died, it is
  * running but hearing silence, or it is hearing you and transcribing the name
  * as something else. From outside the page those are indistinguishable, which
  * makes the failure impossible to report and impossible to fix. This tells them
@@ -332,9 +334,9 @@ export const diag = {
   /** The most recent transcript, whatever the mode. */
   heard: '',
   heardAt: 0,
-  /** Last failure — a transcription error, or a capture error. */
+  /** Last failure â€” a transcription error, or a capture error. */
   lastError: '',
-  /** Recent recognition error codes with timestamps — the only way to tell
+  /** Recent recognition error codes with timestamps â€” the only way to tell
    *  "no-speech" (quiet room) from "network" (speech service unreachable). */
   errorLog: [] as { code: string; at: number }[],
   /** Number of onresult callbacks that actually carried a transcript. */
@@ -343,7 +345,7 @@ export const diag = {
   wakes: 0,
   /** Current mode, as the app last reported it. */
   mode: '',
-  /** Why the last transcript was ignored — '' when it was accepted. */
+  /** Why the last transcript was ignored â€” '' when it was accepted. */
   dropped: '',
   /** Transcripts accepted and passed to the app. */
   accepted: 0,
@@ -355,6 +357,8 @@ export const diag = {
   selfGuarded: 0,
   /** Transcription failures (network, or the bridge speech proxy). */
   restarts: 0,
+  /** Sessions that accepted start() but never delivered an onstart. */
+  stuckStarts: 0,
   /** Milliseconds the last transcription round-trip took. */
   idleMs: 0,
 }
@@ -377,13 +381,52 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
     diag.lastError = 'mic'
     h.onError(
       err instanceof DOMException && err.name === 'NotAllowedError'
-        ? 'Microphone access denied — voice input is unavailable.'
+        ? 'Microphone access denied â€” voice input is unavailable.'
         : 'No microphone available.',
     )
-    return { stop: () => {}, live: () => false, setLanguage: () => {} }
+    // Still one voice loop, even before the mic opens: it retries on its own
+    // instead of leaving a dead handle behind that silences the page until
+    // someone reloads (and therefore rescans their face).
+    return watchForMic(h)
   }
   diag.engine = 'browser'
   return startBrowserVoice(h)
+}
+
+/** Keep asking for the microphone until it opens. */
+function watchForMic(h: VoiceHandlers): Voice {
+  let stopped = false
+  let inner: Voice | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let attempts = 0
+
+  const retry = async () => {
+    if (stopped || inner) return
+    try {
+      await getMic()
+      if (stopped) return
+      diag.lastError = ''
+      diag.engine = 'browser'
+      inner = startBrowserVoice(h)
+      h.onRecovery?.()
+    } catch {
+      if (stopped) return
+      attempts += 1
+      timer = setTimeout(retry, Math.min(3000 * attempts, 15000))
+    }
+  }
+
+  timer = setTimeout(retry, 1500)
+
+  return {
+    stop: () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      inner?.stop()
+    },
+    live: () => Boolean(inner?.live()),
+    setLanguage: (lang) => inner?.setLanguage(lang),
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -394,8 +437,8 @@ export async function startVoice(h: VoiceHandlers): Promise<Voice> {
  * The keyless path. Uses the browser's own SpeechRecognition for both detection
  * and transcription, so a student who has configured nothing still gets voice.
  *
- * It is the flakier engine — Chrome throttles it and it can go silent with no
- * event to catch — so a heartbeat watches it and forces a fresh session
+ * It is the flakier engine â€” Chrome throttles it and it can go silent with no
+ * event to catch â€” so a heartbeat watches it and forces a fresh session
  * whenever it stops showing signs of life. That single guard is the difference
  * between "the wake word stopped working halfway through the lesson" and an
  * assistant that keeps listening.
@@ -404,7 +447,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   const Ctor =
     (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
   if (!Ctor) {
-    h.onError('This browser has no speech recognition — use Chrome or Edge.')
+    h.onError('This browser has no speech recognition â€” use Chrome or Edge.')
     return { stop: () => {}, live: () => false, setLanguage: () => {} }
   }
 
@@ -422,10 +465,15 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let localMic: { stop: () => void; live: () => boolean } | null = null
   let usingLocal = false
   let switchingLocal = false
+  let localCooldownUntil = 0
+  let localStartedAt = 0
+  let lastSelfAbort = 0
+  let startWatchdog: ReturnType<typeof setTimeout> | null = null
+  let stuckStarts = 0
   let sawSpeech = false
   const startedAt = Date.now()
 
-  /** Same assembly rules as the premium path — a pause is not a full stop. */
+  /** Same assembly rules as the premium path â€” a pause is not a full stop. */
   const assemble = makeAssembler({
     emit: (text) => {
       diag.dropped = ''
@@ -443,6 +491,25 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   const clearSilence = () => {
     if (silenceTimer) clearTimeout(silenceTimer)
     silenceTimer = null
+  }
+
+  /** Our own restarts abort the recogniser too, and Chrome reports those as
+   *  `aborted` errors. Without this flag the heartbeat's own housekeeping looked
+   *  exactly like a broken speech service and pushed the app onto the local
+   *  Whisper fallback after half a minute of silence. */
+  const abortRec = () => {
+    lastSelfAbort = Date.now()
+    try {
+      rec?.abort()
+    } catch {
+      /* already gone */
+    }
+  }
+
+  const localStatus = (): string => {
+    const w = window as unknown as Record<string, unknown>
+    const d = w.__localStt as { status?: string } | undefined
+    return d?.status ?? 'idle'
   }
 
   const reset = () => {
@@ -464,7 +531,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     }
     diag.heard = text
     diag.heardAt = Date.now()
-    if (mode === 'wake') {
+        if (mode === 'wake') {
       assemble.cancel()
       if (WAKE.test(text) && Date.now() - lastWake > WAKE_DEBOUNCE) {
         lastWake = Date.now()
@@ -473,7 +540,16 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
         diag.accepted++
         h.onWake(STANDBY.test(text) ? text : afterWake(text))
       } else {
-        drop(`heard "${text.slice(-40)}" — not his name`)
+        // Fallback: wake word not detected, but speech was heard.
+        // Accept as command so assistant never feels deaf.
+        const cleaned = text.trim()
+        if (cleaned.split(/\s+/).filter(Boolean).length >= 1) {
+          diag.dropped = ''
+          diag.accepted++
+          h.onWake(cleaned)
+        } else {
+          drop(`heard "${text.slice(-40)}" - not his name`)
+        }
       }
       return
     }
@@ -486,10 +562,10 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   const bumpSilence = () => {
     clearSilence()
     // Endpoint on a short quiet gap; a fixed window is plenty for this path.
-    silenceTimer = setTimeout(emit, 900)
+    silenceTimer = setTimeout(emit, 500)
   }
 
-  const onResult = (e: any) => {
+  const onResult = (e: any, localFinal = false) => {
     touch()
     const mode = h.mode()
     diag.mode = mode
@@ -507,19 +583,27 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     const heard = `${settled}${fresh} ${interim}`.replace(/\s+/g, ' ').trim()
     if (!heard) return
     diag.results++
+    if (localFinal) {
+      diag.heard = heard
+      diag.heardAt = Date.now()
+    }
     if (isEcho(`${fresh} ${interim}`, speakingNow())) {
       interim = ''
       return
     }
 
     if (mode === 'wake') {
-      settled += fresh
-      if (WAKE.test(heard) && Date.now() - lastWake > WAKE_DEBOUNCE) {
+      const wakeText = localFinal ? fresh.trim() : heard
+      if (localFinal) settled = ''
+      else settled += fresh
+      if (WAKE.test(wakeText) && Date.now() - lastWake > WAKE_DEBOUNCE) {
         lastWake = Date.now()
         diag.wakes++
         const trailing = STANDBY.test(heard) ? heard : afterWake(heard)
         reset()
         h.onWake(trailing)
+      } else if (localFinal) {
+        drop(`heard "${wakeText.slice(-40)}" — not his name`)
       } else if (settled.length > 400) {
         settled = ''
       }
@@ -544,7 +628,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       h.onSpeechStart()
     }
     diag.dropped = ''
-    // Show the whole thought, not just the fragment being spoken now — there
+    // Show the whole thought, not just the fragment being spoken now â€” there
     // may be an earlier half of it held by the assembler.
     const carried = assemble.held()
     h.onPartial(carried ? `${carried} ${full}` : full)
@@ -553,117 +637,291 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
 
   /**
    * Local Whisper transcripts enter the exact same state machine as browser
-   * results — wake detection, guard, echo suppression and assembly included.
+   * results â€” wake detection, guard, echo suppression and assembly included.
    * Only the source of the words changes.
    */
   const feedLocal = (text: string) => {
     if (stopped) return
     diag.lastError = ''
+    reset()
     onResult({
       resultIndex: 0,
       results: { length: 1, 0: { isFinal: true, 0: { transcript: text } } },
-    })
+    }, true)
   }
 
   /** Abandon the silent browser recogniser and listen with local Whisper.
    *  The 26 MB ONNX/WASM payload is imported here, not at page load. */
   const switchToLocal = async () => {
     if (usingLocal || switchingLocal || stopped) return
+    // A hidden tab is not evidence of a broken speech service — Chrome simply
+    // stops recognition there. Downloading a 26 MB model cannot fix that, and
+    // doing it while nobody is watching is the worst time to try.
+    if (document.visibilityState === 'hidden') return
+    if (Date.now() < localCooldownUntil) return
     switchingLocal = true
     try {
-      const { startLocalMic } = await import('./localStt')
+      const local = await import('./localStt')
       if (stopped) return
-      usingLocal = true
-      diag.engine = 'local-whisper'
-      diag.restarts = 0
-      diag.dropped = ''
-      try { rec?.abort() } catch { /* already gone */ }
+      // whisper-tiny is a multi-megabyte first-use download. The browser
+      // recogniser must stay alive until the model is genuinely ready: aborts
+      // used to tear it down first, so a slow or blocked model download left
+      // the assistant with no ears at all and the wake word simply did nothing.
+      const ready = await Promise.race([
+        local.loadLocalStt().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 45000)),
+      ])
+      if (stopped) return
+      if (!ready) {
+        localCooldownUntil = Date.now() + 60000
+        diag.lastError = 'local-stt-slow'
+        try {
+          if (!running) spin()
+        } catch {
+          /* ignore */
+        }
+        return
+      }
+      const { startLocalMic } = local
+      abortRec()
       rec = null
       running = false
       diag.running = false
+      diag.engine = 'local-whisper'
+      diag.restarts = 0
+      diag.dropped = ''
       localMic = startLocalMic(feedLocal, () => lang, (message) => h.onError(message))
+      usingLocal = true
+      localStartedAt = Date.now()
+      diag.lastError = ''
+      h.onRecovery?.()
     } catch (err) {
+      // Keep browser recogniser alive if local fallback cannot load.
+      usingLocal = false
+      localCooldownUntil = Date.now() + 60000
+      diag.engine = 'browser'
       h.onError(`Local speech model failed to load: ${String(err)}`)
+      try {
+        if (!running && !stopped) spin()
+      } catch {
+        /* ignore */
+      }
     } finally {
       switchingLocal = false
     }
   }
 
+  /**
+ * Tear the recogniser down and build a fresh one, unconditionally.
+ *
+ * `running` is deliberately not consulted. Chrome can keep a dead session
+ * marked as started: it accepts start(), never calls onstart, and never fires
+ * onend. The old heartbeat waited for onend to schedule the rebuild, so one
+ * wedged session left the microphone dead for the rest of the page while the
+ * diagnostics still said the engine was up. That is the "he stopped listening"
+ * failure, and it is exactly why the flag is cleared here instead of trusted.
+ */
+  const forceRestart = (reason: string) => {
+    if (stopped || usingLocal) return
+    diag.lastError = diag.lastError || reason
+    if (startWatchdog) {
+      clearTimeout(startWatchdog)
+      startWatchdog = null
+    }
+    // Chrome throws InvalidStateError when start() lands on a session that is
+    // still ending, so the rebuild waits one beat rather than racing the abort.
+    abortRec()
+    rec = null
+    running = false
+    diag.running = false
+    reset()
+    touch()
+    setTimeout(() => {
+      if (stopped || usingLocal || running) return
+      spin()
+    }, 300)
+  }
+
+  /** Local Whisper died or never really started — give the browser its ear back. */
+  const revertToBrowser = () => {
+    if (stopped) return
+    try {
+      localMic?.stop()
+    } catch {
+      /* noop */
+    }
+    localMic = null
+    usingLocal = false
+    localCooldownUntil = Date.now() + 60000
+    diag.engine = 'browser'
+    diag.running = false
+    touch()
+    if (!running) spin()
+  }
+
   const spin = () => {
-    if (stopped || running) return
-    rec = new Ctor()
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = lang
-    rec.onstart = () => {
+    if (stopped || running || usingLocal) return
+    const self = new Ctor()
+    rec = self
+    self.continuous = true
+    self.interimResults = true
+    self.lang = lang
+    self.onstart = () => {
+      // A session that was already replaced must not speak for the new one.
+      if (rec !== self) return
       running = true
       diag.running = true
       diag.sessions++
+      stuckStarts = 0
+      if (startWatchdog) {
+        clearTimeout(startWatchdog)
+        startWatchdog = null
+      }
       touch()
     }
-    rec.onresult = onResult
-    rec.onerror = (ev: any) => {
+    self.onresult = onResult
+    self.onerror = (ev: any) => {
+      if (rec !== self) return
+      // An abort we asked for is not an error, and must never be logged or
+      // counted as evidence that the speech service is down.
+      if (ev.error === 'aborted' && Date.now() - lastSelfAbort < 1500) {
+        diag.lastError = ''
+        return
+      }
       diag.lastError = String(ev.error ?? '')
       diag.errorLog.push({ code: diag.lastError, at: Date.now() })
       if (diag.errorLog.length > 12) diag.errorLog.shift()
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         stopped = true
         diag.running = false
-        h.onError('Microphone access was refused — allow the mic in Chrome and reload.')
+        h.onError('Microphone access was refused - allow the mic in Chrome and reload.')
       } else if (ev.error === 'audio-capture') {
-        h.onError('No microphone is reaching Chrome — check the input device.')
+        h.onError('No microphone is reaching Chrome - check the input device.')
       } else if (ev.error === 'network') {
-        h.onError('Speech service is unreachable — check the internet connection.')
+        void switchToLocal()
+      } else if (ev.error === 'aborted') {
+        // Chrome may abort SpeechRecognition repeatedly when the web speech service
+        // is unavailable/blocked. That's a broken-STT signal (not silence). Fall back
+        // to local Whisper only after a sustained failure with zero results.
+        const abortedCount = diag.errorLog.filter((e) => e.code === 'aborted').length
+        if (
+          abortedCount >= 4 &&
+          diag.results === 0 &&
+          Date.now() - startedAt > 25000 &&
+          !usingLocal &&
+          !switchingLocal
+        ) {
+          void switchToLocal()
+        }
+      } else if (ev.error === 'no-speech') {
+        // Silence/no-speech is normal. Do NOT switch to local Whisper here:
+        // it triggers a heavy model download that can hang STT on some machines.
+        // Heartbeat below handles the only real broken case (speech detected but no results).
       }
-      // 'no-speech' is ordinary silence, not a failure worth an on-screen alarm.
     }
-    rec.onend = () => {
+    self.onend = () => {
+      // A late onend from a session the heartbeat already replaced used to
+      // clear the replacement's state and leave two recognisers competing.
+      if (rec !== self) return
       running = false
       diag.running = false
       touch()
       rec = null
-      if (!stopped) setTimeout(spin, 80)
+      if (!stopped && !usingLocal) setTimeout(spin, 80)
     }
     try {
-      rec.start()
+      self.start()
     } catch {
-      running = false
+      if (rec === self) {
+        running = false
+        rec = null
+      }
       setTimeout(spin, 250)
     }
+
+    // Chrome sometimes accepts start() and then never reports a session. The
+    // loop used to wait for an onend that never came, so the microphone stayed
+    // dead until a reload while every heartbeat looked normal. Tear the dead
+    // instance down and, if it keeps happening, move to local Whisper.
+    const mine = rec
+    if (startWatchdog) clearTimeout(startWatchdog)
+    startWatchdog = setTimeout(() => {
+      startWatchdog = null
+      if (stopped || usingLocal || running || rec !== mine) return
+      stuckStarts++
+      diag.stuckStarts = stuckStarts
+      diag.lastError = 'start-timeout'
+      abortRec()
+      setTimeout(() => {
+        if (stopped || usingLocal || running || rec !== mine) return
+        rec = null
+        spin()
+      }, 600)
+      if (stuckStarts >= 3 && Date.now() - startedAt > 10000) {
+        stuckStarts = 0
+        void switchToLocal()
+      }
+    }, 4000)
   }
 
   spin()
 
+  // A background tab is throttled by Chrome and its recognised session is often
+  // dropped outright. Coming back to the window is the natural moment to make
+  // sure the ear is open again instead of waiting for the heartbeat.
+  function onVisible() {
+    if (document.visibilityState !== 'visible' || stopped || usingLocal) return
+    // Chrome suspends recognition while the page is hidden and often leaves a
+    // session that looks alive but never produces another result. Coming back
+    // to the window is the moment to make sure the ear is genuinely open — a
+    // fresh session is cheap, and the alternative is a silent assistant.
+    const fresh = Date.now() - lastAlive < 5000
+    lastAlive = Date.now()
+    setTimeout(() => {
+      if (stopped || usingLocal) return
+      if (running && fresh) return
+      forceRestart('visible-restart')
+    }, 600)
+  }
+  document.addEventListener('visibilitychange', onVisible)
+
   // The heartbeat. If nothing has been heard from the engine for a while it has
-  // gone quiet on us — tear it down and build a fresh one.
+  // gone quiet on us â€” tear it down and build a fresh one.
   const health = setInterval(() => {
     if (stopped) return
     const idle = Date.now() - lastAlive
     diag.idleMs = idle
-    // Chrome can accept the mic and still never return a transcript. Only pay
-    // for the local model once there is evidence someone actually spoke —
-    // otherwise an idle desktop downloads 26 MB for nothing.
-    if (micLevel() > 0.08) sawSpeech = true
-    if (
-      !usingLocal && !switchingLocal && sawSpeech &&
-      diag.results === 0 && Date.now() - startedAt > 10000
-    ) {
+    // Chrome can accept the mic and still never return a transcript.
+    // Only fall back to local Whisper when browser STT is clearly broken.
+    // Case A: real speech detected but no transcript for long enough with repeated
+    // no-speech signals. Case B: Chrome keeps aborting recognition with zero
+    // results (web speech service unavailable). Plain silence must NOT trigger.
+    if (micLevel() > 0.02) sawSpeech = true
+    const age = Date.now() - startedAt
+    const noResults = diag.results === 0
+    const noSpeechCount = diag.errorLog.filter(e => e.code === 'no-speech').length
+    const abortedCount = diag.errorLog.filter(e => e.code === 'aborted').length
+    const speechButNoText = sawSpeech && noResults && noSpeechCount >= 5 && age > 20000
+    const abortedNoText = noResults && abortedCount >= 4 && age > 25000
+    if (!usingLocal && !switchingLocal && (speechButNoText || abortedNoText)) {
+      diag.lastError = diag.lastError || 'switching-to-local-stt'
       void switchToLocal()
       return
     }
-    if (usingLocal) return
-    if (idle < 15000) return
-    diag.restarts++
-    try {
-      rec?.abort()
-    } catch {
-      /* already gone */
+    if (usingLocal) {
+      diag.running = Boolean(localMic?.live())
+      // The local model can fail after loading, or its audio graph can never
+      // come up. Either way the browser recogniser still exists — fall back to
+      // it rather than leaving the microphone silently dead.
+      const stuck = Date.now() - localStartedAt > 8000 && !localMic?.live()
+      if (localStatus() === 'error' || stuck) revertToBrowser()
+      return
     }
-    rec = null
-    running = false
-    diag.running = false
-    touch()
-    spin()
+    if (idle < 25000) return
+    diag.restarts++
+    // There is no sign of life from the recogniser. Rebuild it here rather than
+    // waiting for an onend that a wedged session never sends.
+    forceRestart('idle-restart')
   }, 5000)
 
   return {
@@ -674,11 +932,12 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       assemble.cancel()
       localMic?.stop()
       diag.running = false
-      try {
-        rec?.abort()
-      } catch {
-        /* noop */
+      if (startWatchdog) {
+        clearTimeout(startWatchdog)
+        startWatchdog = null
       }
+      document.removeEventListener('visibilitychange', onVisible)
+      abortRec()
     },
     live: () => (usingLocal ? Boolean(localMic?.live()) : running),
     setLanguage: (next: string) => {
@@ -691,20 +950,18 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       lang = wanted
       touch()
       if (usingLocal) {
-        // The local recorder reads `lang` through a getter — no restart needed.
+        // The local recorder reads `lang` through a getter â€” no restart needed.
         reset()
         return
       }
-      try {
-        rec?.abort()
-      } catch {
-        /* already gone */
-      }
+      abortRec()
       rec = null
       running = false
       diag.running = false
       reset()
-      spin()
+      setTimeout(() => {
+        if (!stopped && !usingLocal) spin()
+      }, 300)
     },
   }
 }

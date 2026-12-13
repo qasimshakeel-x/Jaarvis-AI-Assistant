@@ -197,16 +197,15 @@ export function Scene() {
     <Canvas
       className="scene"
       camera={{ position: [0, 0, 6.2], fov: 45 }}
-      gl={{ antialias: true, alpha: true }}
-      dpr={[1, 2]}
+      gl={{ antialias: false, alpha: true }}
+      dpr={[1, 1.25]}
     >
       <Rig />
       {/*
-        multisampling={0} on purpose. The default is 8, which allocates a
-        half-float MSAA target — at dpr 2 that is a 3200x1800 buffer — and there
-        is not one polygon edge in this scene for it to smooth: everything is
-        additive blobs, point sprites and lines, all of which are already
-        soft-edged by their own falloff and then blurred again by bloom.
+        Multisampling and renderer antialiasing are both off: every element is
+        an additive shader, point sprite or soft line, then blurred by bloom.
+        The capped DPR also keeps the full-screen shader and post-process passes
+        from multiplying their pixel cost on high-density displays.
 
         Tone mapping is also deliberate, if less obviously so. EffectComposer
         forces gl.toneMapping to NoToneMapping while it is mounted (there is no

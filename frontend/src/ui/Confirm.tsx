@@ -23,6 +23,29 @@ export function Confirm() {
     setQueue((list) => list.slice(1))
   }
 
+  // Spoken approval. App publishes every utterance; while this modal is open a
+  // short "yes"/"no" is consumed here instead of becoming a new question.
+  useEffect(() => {
+    if (!req) return
+    const onSpoken = (event: Event) => {
+      const detail = (event as CustomEvent<{ text: string; consumed: boolean }>).detail
+      if (!detail || detail.consumed) return
+      const text = ` ${detail.text.toLowerCase()} `
+      const deny = /\b(?:no|nope|deny|denied|reject|cancel|stop|nahi|na|mat\s+karo)\b/
+      const approve = /\b(?:yes|yeah|yep|approve|approved|allow|confirm|okay|ok|sure|haan|han|theek|thik|kar\s+do|kardo)\b/
+      if (deny.test(text)) {
+        detail.consumed = true
+        answer(false)
+      } else if (approve.test(text)) {
+        detail.consumed = true
+        answer(true)
+      }
+    }
+    window.addEventListener('jarvis:utterance', onSpoken)
+    return () => window.removeEventListener('jarvis:utterance', onSpoken)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [req])
+
   return (
     <AnimatePresence>
       {req && (
@@ -67,6 +90,9 @@ export function Confirm() {
             }}>
               {req.detail}
             </pre>
+            <p style={{ margin: '14px 0 0', fontSize: 12, color: '#7fb7c6' }}>
+              Say &quot;approve&quot; or &quot;deny&quot;, or use the buttons.
+            </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, marginTop: 24 }}>
               <button onClick={() => answer(false)} style={{
                 padding: '9px 20px', background: 'transparent',
