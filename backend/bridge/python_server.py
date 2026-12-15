@@ -3261,6 +3261,182 @@ async def health_handler(_request: web.Request) -> web.Response:
     )
 
 
+# ---------------------------------------------------------------------------
+# Speech to text for the interface
+#
+# The browser's own speech recognition is not dependable. Chrome's web speech
+# service is unreachable on some networks, returns nothing at all while a
+# camera stream is open, and stops in a background tab — and every one of
+# those failures is silent, so JARVIS simply sits on standby. The page sends
+# the recorded utterance here instead and the bridge transcribes it with the
+# same free Groq key that answers questions. One microphone path, identical
+# behaviour in every browser and on every machine.
+# ---------------------------------------------------------------------------
+
+STT_MODEL = os.environ.get("JARVIS_STT_MODEL", "whisper-large-v3-turbo")
+STT_MAX_BYTES = 6 * 1024 * 1024
+_stt_rate: dict[str, deque] = {}
+
+
+def _groq_client() -> dict[str, Any] | None:
+    for client in _chain:
+        if client["name"] == "groq" and client.get("key") and not client.get("no_key"):
+            return client
+    return None
+
+
+async def stt_status_handler(_request: web.Request) -> web.Response:
+    """The page asks once at start-up whether it should record for the bridge."""
+    return web.json_response(
+        {
+            "ok": True,
+            "available": _groq_client() is not None,
+            "model": STT_MODEL,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def stt_handler(request: web.Request) -> web.Response:
+    origin = request.headers.get("Origin", "")
+    headers = {
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    }
+    if origin:
+        headers.update({"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
+    if not local_origin(origin):
+        return web.Response(status=403, text="forbidden", headers=headers)
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    if request.method == "GET":
+        return await stt_status_handler(request)
+    if request.method != "POST":
+        return web.Response(status=405, text="method not allowed", headers=headers)
+
+    client = _groq_client()
+    if client is None:
+        return web.Response(status=503, text="no speech provider", headers=headers)
+
+    ip = request.remote or "unknown"
+    now = time.monotonic()
+    hits = _stt_rate.setdefault(ip, deque())
+    while hits and now - hits[0] >= 60:
+        hits.popleft()
+    if len(hits) >= 120:
+        return web.Response(status=429, text="too many speech requests", headers=headers)
+    hits.append(now)
+
+    try:
+        audio = await request.read()
+    except Exception:
+        return web.Response(status=400, text="audio required", headers=headers)
+    # A very short clip holds no word worth a round trip.
+    if len(audio) < 800:
+        return web.json_response({"ok": True, "text": ""}, headers=headers)
+    if len(audio) > STT_MAX_BYTES:
+        return web.Response(status=413, text="utterance too long", headers=headers)
+
+    content_type = (request.headers.get("Content-Type") or "audio/webm").split(";")[0]
+    language = "ur" if (request.query.get("lang", "").lower().startswith("ur")) else "en"
+    boundary = "----jarvisstt" + secrets.token_hex(10)
+
+    def field(name: str, value: str) -> bytes:
+        return (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n"
+        ).encode("utf-8")
+
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        f'filename="speech.{_audio_suffix(content_type)}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode("utf-8")
+    body += audio + b"\r\n"
+    body += field("model", STT_MODEL)
+    body += field("language", language)
+    # verbose_json carries the per-segment confidence, which is what makes the
+    # hallucination filter below possible.
+    body += field("response_format", "verbose_json")
+    # The wake word is the one word that must survive transcription, and Whisper
+    # has never seen "Jarvis" often enough to keep it: left alone it writes
+    # "Harvest", "Jervis" or "Charles". A short prompt with the name in it is
+    # the documented way to bias the decoder. Zero temperature keeps it from
+    # inventing a sentence out of the tail of the clip.
+    body += field("temperature", "0")
+    body += field("prompt", "Jarvis. Hello Jarvis. Wake up Jarvis. Yes sir, what can I do for you?")
+    body += f"--{boundary}--\r\n".encode("utf-8")
+
+    url = str(client["base"]).rstrip("/") + "/audio/transcriptions"
+    try:
+        timeout = ClientTimeout(total=30, connect=8)
+        async with ClientSession(timeout=timeout) as session:
+            async with session.post(
+                url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {client['key']}",
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                },
+            ) as response:
+                raw = await response.text()
+                if response.status >= 400:
+                    print(f"[jarvis] speech recognition failed: {response.status} {raw[:200]}")
+                    return web.Response(
+                        status=502, text="speech recognition failed", headers=headers
+                    )
+                payload = json.loads(raw or "{}")
+    except (ClientError, asyncio.TimeoutError, ValueError) as exc:
+        print(f"[jarvis] speech recognition error: {exc}")
+        return web.Response(
+            status=502, text="speech recognition failed", headers=headers
+        )
+
+    transcript = _clean_transcript(payload)
+    return web.json_response({"ok": True, "text": transcript}, headers=headers)
+
+
+def _clean_transcript(payload: dict[str, Any]) -> str:
+    """Keep the words the model is confident were speech.
+
+    Whisper never returns "nothing" for noise: a fan, a cough or the tail of
+    JARVIS's own sentence comes back as a polite invention — "Thank you.",
+    "I'm going to go to the next one.". Those arrive as normal transcripts and
+    become normal turns, which is worse than a missed word. Each segment is
+    scored by the API; speech is high confidence, invention is not.
+    """
+    segments = payload.get("segments")
+    if not isinstance(segments, list) or not segments:
+        return " ".join(str(payload.get("text") or "").split())
+    kept: list[str] = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        try:
+            no_speech = float(segment.get("no_speech_prob") or 0.0)
+            logprob = float(segment.get("avg_logprob") or 0.0)
+        except (TypeError, ValueError):
+            kept.append(str(segment.get("text") or ""))
+            continue
+        if no_speech > 0.55 or logprob < -1.2:
+            continue
+        kept.append(str(segment.get("text") or ""))
+    return " ".join(" ".join(kept).split())
+
+
+def _audio_suffix(content_type: str) -> str:
+    if "wav" in content_type:
+        return "wav"
+    if "ogg" in content_type:
+        return "ogg"
+    if "mp4" in content_type or "aac" in content_type:
+        return "mp4"
+    if "mpeg" in content_type or "mp3" in content_type:
+        return "mp3"
+    return "webm"
+
+
 async def tts_handler(request: web.Request) -> web.Response:
     global _last_tts_engine, _tts_cache_bytes
     origin = request.headers.get("Origin", "")
@@ -3521,6 +3697,7 @@ def create_app() -> web.Application:
     application.router.add_get("/ws", websocket_handler)
     application.router.add_get("/", websocket_handler)
     application.router.add_route("*", "/tts", tts_handler)
+    application.router.add_route("*", "/stt", stt_handler)
     application.router.add_get("/file", file_media_handler)
     application.router.add_get("/img", remote_media_handler)
     application.router.add_get("/media", remote_media_handler)

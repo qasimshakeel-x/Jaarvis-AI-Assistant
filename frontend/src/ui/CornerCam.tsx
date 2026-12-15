@@ -16,7 +16,11 @@ async function requestJson<T>(url: string, body?: unknown): Promise<T> {
 function makeDetector(): FaceDetectorLike | null { const Ctor = (window as any).FaceDetector as FaceDetectorCtor | undefined; if (!Ctor) return null; try { return new Ctor({ fastMode: true, maxDetectedFaces: 1 }); } catch { return null; } }
 
 export function CornerCam({ autoAuth = true, autoEnrollIfMissing = true, allowControls = false, onOpenChange }: { autoAuth?: boolean; autoEnrollIfMissing?: boolean; allowControls?: boolean; onOpenChange?: (open: boolean) => void }) {
-  const [open, setOpen] = useState(true);
+  // Off at start, deliberately. On this machine Chrome's speech recognition
+  // returns no transcripts at all while a camera stream is open, so a camera
+  // that is on for the sake of a preview leaves JARVIS deaf and stuck on
+  // standby. The panel is still one click away.
+  const [open, setOpen] = useState(false);
   const [cameraStatus, setCameraStatus] = useState<"off" | "starting" | "on">("off");
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);

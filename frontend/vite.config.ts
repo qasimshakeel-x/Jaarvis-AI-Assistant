@@ -17,6 +17,7 @@ export default defineConfig({
       },
       '/health': { target: 'http://127.0.0.1:8787', changeOrigin: true },
       '/tts': { target: 'http://127.0.0.1:8787', changeOrigin: true },
+      '/stt': { target: 'http://127.0.0.1:8787', changeOrigin: true },
       '/face': { target: 'http://127.0.0.1:8787', changeOrigin: true },
       // Panel and blade media. The page CSP only allows these origins, and the
       // bridge rewrites every remote source to them.

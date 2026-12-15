@@ -85,7 +85,8 @@ const newId = () =>
 
 /** The same mishearings voice.ts accepts for the wake word â€” otherwise a turn
  *  that woke him as "travis" gets that word sent on to the model as a question. */
-const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv|جارویس|جاروس)'
+const NAME =
+  '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv|harvis|harvest|javis|charvis|darvis|jarvus|jerves|jarvais|jarves|chavis|جارویس|جاروس)'
 const ADDRESS = '(?:hello|wake\\s*up|wakeup|hey|hi|ok|okay|yo|suno|sun|jago|jag|are|bhai)?'
 /** A bare vocative â€” "Jarvis", "hello jarvis" â€” with nothing asked. */
 const BARE_NAME = new RegExp(`^${ADDRESS}\\s*${NAME}[\\s,.!?]*$`, 'i')
@@ -280,8 +281,12 @@ export default function App() {
 
     // "Jarvis, what's happening in AI this week" in one breath. Waiting for a
     // greeting he didn't need is the most common way an assistant wastes time.
-    if (trailing) {
-      void respond(trailing)
+    // The name is still stripped here: a transcript that is only the name (or
+    // "hello Jarvis") must greet, not send "Hello Jarvis." to the model as a
+    // question.
+    const said = trailing.replace(LEADING_NAME, '').trim()
+    if (said) {
+      void respond(said)
       return
     }
 

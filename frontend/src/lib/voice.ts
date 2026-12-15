@@ -80,7 +80,7 @@ const WAKE_DEBOUNCE = 1500
  * indication why. Better a rare false wake than a name that does not answer.
  */
 const WAKE =
-  /\b(?:hello|wake\s*up|wakeup|hey|hi|ok|okay|yo|suno|sun|jago|jag|are|bhai)?\s*(?:jarvis|jarvys|jervis|travis|jarviss|java's|jarv)\b(?!'s)|جارویس|جاروس/i
+  /\b(?:hello|wake\s*up|wakeup|hey|hi|ok|okay|yo|suno|sun|jago|jag|are|bhai)?\s*(?:jarvis|jarvys|jervis|travis|jarviss|java's|jarv|harvis|harvest|javis|charvis|darvis|jarvus|jerves|jarvais|jarves|chavis)\b(?!'s)|جارویس|جاروس/i
 
 /** Voice-only stand-down, in all three languages. */
 const STANDBY =
@@ -289,9 +289,13 @@ const STOP = new Set(
  */
 function isEcho(heard: string, spoken: string): boolean {
   if (!spoken) return false
-  if (OVERRIDE.test(heard)) return false
-
   const all = norm(heard).split(' ').filter(Boolean)
+  // A short command always cuts through, even when he happens to be using the
+  // same word. A full sentence does not: the microphone is now transcribed by
+  // the bridge with real accuracy, so his own answer arrives word for word,
+  // and an answer that merely contains "no" must not stop him mid-sentence.
+  if (OVERRIDE.test(heard) && all.length <= 2) return false
+
   if (!all.length) return true
 
   const mine = new Set(norm(spoken).split(' '))
@@ -464,6 +468,8 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
   let localMic: { stop: () => void; live: () => boolean } | null = null
   let usingLocal = false
+  /** Which fallback ear is running: the bridge's, or the local ONNX model. */
+  let fallbackEngine: 'bridge' | 'whisper' = 'bridge'
   let switchingLocal = false
   let localCooldownUntil = 0
   let localStartedAt = 0
@@ -643,6 +649,20 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   const feedLocal = (text: string) => {
     if (stopped) return
     diag.lastError = ''
+    // A transcript from a recorder is not limited to what someone said: a
+    // cough, a door, the tail of his own sentence can come back as one word.
+    // Single words are only worth acting on when they are a command.
+    const words = text.trim().split(/\s+/).filter(Boolean)
+    if (
+      words.length < 2 &&
+      !WAKE.test(text) &&
+      !OVERRIDE.test(text) &&
+      !STANDBY.test(text) &&
+      !/^(?:yes|yeah|yep|no|nope|haan|han|nahi|okay|ok)$/i.test(text.trim())
+    ) {
+      drop(`one word, not a command: "${text.slice(0, 30)}"`)
+      return
+    }
     reset()
     onResult({
       resultIndex: 0,
@@ -650,19 +670,58 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     }, true)
   }
 
+  /**
+   * Listen through the bridge instead.
+   *
+   * This is the ear that behaves the same everywhere: `getUserMedia` records
+   * the utterance and the bridge reads it with Whisper. It needs no web speech
+   * service, it works with the camera open, and it works in a background tab,
+   * all of which the browser recogniser fails at — silently — on some machines.
+   */
+  const startBridgeStt = async (): Promise<boolean> => {
+    try {
+      const { bridgeSttAvailable, startBridgeMic } = await import('./bridgeStt')
+      if (!(await bridgeSttAvailable()) || stopped) return false
+      const mic = startBridgeMic(feedLocal, () => lang, (message) => h.onError(message))
+      // Give the audio graph a moment; a context that never starts is not an
+      // ear, and switching away from a working recogniser for it would be a
+      // straight downgrade.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      if (stopped || !mic.live()) {
+        mic.stop()
+        return false
+      }
+      abortRec()
+      rec = null
+      running = false
+      diag.running = false
+      diag.engine = 'bridge-stt'
+      diag.restarts = 0
+      diag.dropped = ''
+      diag.lastError = ''
+      localMic = mic
+      usingLocal = true
+      fallbackEngine = 'bridge'
+      localStartedAt = Date.now()
+      h.onRecovery?.()
+      return true
+    } catch (err) {
+      console.warn('[jarvis] bridge speech unavailable:', err)
+      return false
+    }
+  }
+
   /** Abandon the silent browser recogniser and listen with local Whisper.
    *  The 26 MB ONNX/WASM payload is imported here, not at page load. */
-  const switchToLocal = async () => {
-    if (usingLocal || switchingLocal || stopped) return
+  const startWhisperStt = async (): Promise<boolean> => {
     // A hidden tab is not evidence of a broken speech service — Chrome simply
     // stops recognition there. Downloading a 26 MB model cannot fix that, and
     // doing it while nobody is watching is the worst time to try.
-    if (document.visibilityState === 'hidden') return
-    if (Date.now() < localCooldownUntil) return
-    switchingLocal = true
+    if (document.visibilityState === 'hidden') return false
+    if (Date.now() < localCooldownUntil) return false
     try {
       const local = await import('./localStt')
-      if (stopped) return
+      if (stopped) return false
       // whisper-tiny is a multi-megabyte first-use download. The browser
       // recogniser must stay alive until the model is genuinely ready: aborts
       // used to tear it down first, so a slow or blocked model download left
@@ -671,16 +730,11 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
         local.loadLocalStt().then(() => true),
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 45000)),
       ])
-      if (stopped) return
+      if (stopped) return false
       if (!ready) {
         localCooldownUntil = Date.now() + 60000
         diag.lastError = 'local-stt-slow'
-        try {
-          if (!running) spin()
-        } catch {
-          /* ignore */
-        }
-        return
+        return false
       }
       const { startLocalMic } = local
       abortRec()
@@ -692,23 +746,63 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       diag.dropped = ''
       localMic = startLocalMic(feedLocal, () => lang, (message) => h.onError(message))
       usingLocal = true
+      fallbackEngine = 'whisper'
       localStartedAt = Date.now()
       diag.lastError = ''
       h.onRecovery?.()
+      return true
     } catch (err) {
       // Keep browser recogniser alive if local fallback cannot load.
       usingLocal = false
       localCooldownUntil = Date.now() + 60000
       diag.engine = 'browser'
-      h.onError(`Local speech model failed to load: ${String(err)}`)
-      try {
-        if (!running && !stopped) spin()
-      } catch {
-        /* ignore */
+      console.warn('[jarvis] local speech model failed to load:', err)
+      return false
+    }
+  }
+
+  /** Move the ear to a fallback engine: the bridge first, on-device last. */
+  const switchToLocal = async () => {
+    if (usingLocal || switchingLocal || stopped) return
+    switchingLocal = true
+    try {
+      if (await startBridgeStt()) return
+      if (stopped) return
+      if (await startWhisperStt()) return
+      // Neither engine came up. Keep the browser recogniser going rather than
+      // leaving the microphone with nothing behind it.
+      if (!usingLocal && !running && !stopped) {
+        try {
+          spin()
+        } catch {
+          /* ignore */
+        }
       }
     } finally {
       switchingLocal = false
     }
+  }
+
+  /**
+   * Take the bridge's ear as soon as it answers.
+   *
+   * The browser recogniser is only the bootstrap: it needs no round trip, so
+   * it is what makes the first second of the page work, but it is also the
+   * engine that goes silently deaf depending on network, camera and tab state.
+   * The bridge path has none of those failure modes, so it is preferred the
+   * moment the page knows it exists.
+   */
+  const preferBridge = () => {
+    void (async () => {
+      try {
+        const { bridgeSttAvailable } = await import('./bridgeStt')
+        if (stopped || usingLocal) return
+        if (!(await bridgeSttAvailable())) return
+        await switchToLocal()
+      } catch {
+        /* the browser recogniser stays */
+      }
+    })()
   }
 
   /**
@@ -752,7 +846,9 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     }
     localMic = null
     usingLocal = false
-    localCooldownUntil = Date.now() + 60000
+    // Only the heavy model needs a cooldown; the bridge costs one cheap
+    // request, so it may be retried at once.
+    localCooldownUntil = Date.now() + (fallbackEngine === 'whisper' ? 60000 : 0)
     diag.engine = 'browser'
     diag.running = false
     touch()
@@ -865,6 +961,8 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   }
 
   spin()
+  // And ask, once, whether there is a better ear available.
+  preferBridge()
 
   // A background tab is throttled by Chrome and its recognised session is often
   // dropped outright. Coming back to the window is the natural moment to make
@@ -896,12 +994,15 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     // Case A: real speech detected but no transcript for long enough with repeated
     // no-speech signals. Case B: Chrome keeps aborting recognition with zero
     // results (web speech service unavailable). Plain silence must NOT trigger.
-    if (micLevel() > 0.02) sawSpeech = true
+    if (micLevel() > 0.08) sawSpeech = true
     const age = Date.now() - startedAt
     const noResults = diag.results === 0
-    const noSpeechCount = diag.errorLog.filter(e => e.code === 'no-speech').length
     const abortedCount = diag.errorLog.filter(e => e.code === 'aborted').length
-    const speechButNoText = sawSpeech && noResults && noSpeechCount >= 5 && age > 20000
+    // Real speech and still not one transcript. Waiting for a run of
+    // `no-speech` errors first never fired: Chrome can run for minutes on a
+    // silent session and report nothing at all, which left the assistant deaf
+    // with every diagnostic looking normal. The audio level is the evidence.
+    const speechButNoText = sawSpeech && noResults && age > 20000
     const abortedNoText = noResults && abortedCount >= 4 && age > 25000
     if (!usingLocal && !switchingLocal && (speechButNoText || abortedNoText)) {
       diag.lastError = diag.lastError || 'switching-to-local-stt'
@@ -910,11 +1011,13 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     }
     if (usingLocal) {
       diag.running = Boolean(localMic?.live())
-      // The local model can fail after loading, or its audio graph can never
-      // come up. Either way the browser recogniser still exists — fall back to
-      // it rather than leaving the microphone silently dead.
+      // A fallback can fail after loading, or its audio graph can never come
+      // up. Either way the browser recogniser still exists — fall back to it
+      // rather than leaving the microphone silently dead.
       const stuck = Date.now() - localStartedAt > 8000 && !localMic?.live()
-      if (localStatus() === 'error' || stuck) revertToBrowser()
+      if ((fallbackEngine === 'whisper' && localStatus() === 'error') || stuck) {
+        revertToBrowser()
+      }
       return
     }
     if (idle < 25000) return
