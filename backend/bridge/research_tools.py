@@ -8,7 +8,10 @@ inventing a confident answer.
 from __future__ import annotations
 
 import html
+import ipaddress
 import re
+import socket
+import urllib.parse
 from html.parser import HTMLParser
 from typing import Any
 
@@ -18,6 +21,44 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+def _remote_url_allowed(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = parsed.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            resolved = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
+        except (socket.gaierror, OSError, OverflowError):
+            return False
+        addresses = []
+        for item in resolved:
+            try:
+                addresses.append(ipaddress.ip_address(item[4][0]))
+            except (ValueError, TypeError, IndexError):
+                return False
+    return bool(addresses) and all(
+        not (
+            address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_reserved
+            or address.is_multicast
+            or address.is_unspecified
+        )
+        for address in addresses
+    )
 
 
 class _VisibleText(HTMLParser):
@@ -94,10 +135,30 @@ async def _search(query: str) -> list[dict[str, str]]:
 async def _fetch(url: str) -> str:
     from aiohttp import ClientSession, ClientTimeout
 
-    if not re.match(r"^https?://", url, re.IGNORECASE):
+    if not _remote_url_allowed(url):
         return ""
     async with ClientSession(timeout=ClientTimeout(total=12)) as session:
-        async with session.get(url, headers={"User-Agent": USER_AGENT}) as response:
+        async with session.get(
+            url,
+            headers={"User-Agent": USER_AGENT},
+            allow_redirects=False,
+        ) as response:
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location", "")
+                redirect = urllib.parse.urljoin(str(response.url), location)
+                if not _remote_url_allowed(redirect):
+                    return ""
+                async with session.get(
+                    redirect,
+                    headers={"User-Agent": USER_AGENT},
+                    allow_redirects=False,
+                ) as redirect_response:
+                    if redirect_response.status >= 400:
+                        return ""
+                    content_type = redirect_response.headers.get("Content-Type", "")
+                    if "text/html" not in content_type and "text/plain" not in content_type:
+                        return ""
+                    return _extract_text(await redirect_response.text())
             if response.status >= 400:
                 return ""
             content_type = response.headers.get("Content-Type", "")

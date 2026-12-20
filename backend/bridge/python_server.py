@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -741,7 +742,7 @@ async def chat_turn(
     if not client["key"] and not client["no_key"]:
         raise ProviderError("No API key for this provider", rotate=True)
 
-    timeout = ClientTimeout(total=30, connect=8, sock_read=30)
+    timeout = ClientTimeout(connect=8, sock_read=30)
     body = {
         "model": client["model"],
         "messages": [
@@ -844,6 +845,7 @@ async def run_turn(
         "emit": emit,
         "executed_steps": executed_steps,
         "in_skill": False,
+        "tainted": False,
     }
     try:
         direct_browser_actions = browser_intent(user_text)
@@ -974,6 +976,13 @@ async def run_turn(
                                     }
                                 )
                             result = await execute_tool(name, args, context)
+                        if name in {"web_search", "research", "browser", "email"}:
+                            context["tainted"] = True
+                            result = (
+                                f'<untrusted source="{name}">\n'
+                                f"{str(result)[:4000]}\n"
+                                "</untrusted>"
+                            )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -993,6 +1002,8 @@ async def run_turn(
                 history.extend(results)
                 if len(history) > 40:
                     del history[: len(history) - 40]
+                    while history and history[0]["role"] not in {"user", "system"}:
+                        del history[0]
                 completed = True
                 break
             if final_answer:
@@ -2173,28 +2184,36 @@ async def run_command(command: str, context: dict[str, Any]) -> str:
         return "Blocked: write access is disabled."
     if not FULL_OS:
         return "Blocked: full OS access is disabled by the launcher."
-    protected = re.search(
-        r"[a-z]:\\(?:windows|program files(?: \(x86\))?|programdata)(?:\\|$)",
-        command,
+    safe_readonly = re.compile(
+        r"^(?:dir|ls|pwd|cd|type|cat|echo|where|whoami|hostname|"
+        r"git\s+(?:status|log|diff|branch)|node\s+-v|npm\s+(?:ls|-v)|"
+        r"python\s+--version|pip\s+(?:list|show))\b",
         re.IGNORECASE,
     )
-    destructive = re.search(
-        r"\b(?:Remove-Item|rmdir|del|rd|shred|Stop-Process|taskkill|bcdedit|diskpart|reg\s+delete)\b"
-        r"|(?:^|[;&|]\s*)format\s+[a-z]:",
-        command,
+    shell_meta = re.compile(
+        r"[;&|><`]|\$\(|\bpowershell\b|\bcmd\b|\biex\b|\bInvoke-",
         re.IGNORECASE,
     )
-    if protected or destructive:
+    stripped = command.strip()
+    needs_approval = not safe_readonly.match(stripped) or bool(shell_meta.search(stripped))
+    if context.get("tainted"):
+        needs_approval = True
+    if needs_approval:
         allowed = await request_confirm(
             "JARVIS needs permission",
-            f"Command: {command}\n\nThis touches Windows/system files or changes something destructive. Allow it?",
+            f"Command: {command}\n\nAllow this command?",
             context["ws"],
             context["ask_id"],
         )
         if not allowed:
             return "Denied by user. Command was not run."
     try:
-        result = await _run_process(command, cwd=WORKSPACE, timeout=60, shell=True)
+        import shlex
+
+        args = shlex.split(stripped, posix=False)
+        if not args:
+            return "Command failed: empty command."
+        result = await _run_process(args, cwd=WORKSPACE, timeout=60, shell=False)
         combined = result.stdout + (f"\n[stderr] {result.stderr}" if result.stderr else "")
         if result.returncode:
             return f"Command failed: {combined[:2000]}"
@@ -3461,7 +3480,7 @@ async def tts_handler(request: web.Request) -> web.Response:
     hits = _tts_rate.setdefault(ip, deque())
     while hits and now - hits[0] >= 60:
         hits.popleft()
-    if len(hits) >= 30:
+    if len(hits) >= 300:
         return web.Response(status=429, text="too many speech requests", headers=headers)
     hits.append(now)
     cache_key = f"{_tts_cache_identity(text)}|{text}"
@@ -3540,19 +3559,37 @@ def _remote_url_allowed(url: str) -> bool:
         return False
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
+    if parsed.username or parsed.password:
+        return False
     host = parsed.hostname.lower()
     if host in {"localhost", "localhost.localdomain"}:
         return False
     try:
         address = ipaddress.ip_address(host)
+        addresses = [address]
     except ValueError:
-        return True
-    return not (
-        address.is_loopback
-        or address.is_private
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_multicast
+        try:
+            resolved = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
+        except (socket.gaierror, OSError, OverflowError):
+            return False
+        addresses = []
+        for item in resolved:
+            try:
+                addresses.append(ipaddress.ip_address(item[4][0]))
+            except (ValueError, TypeError, IndexError):
+                return False
+    if not addresses:
+        return False
+    return all(
+        not (
+            address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_reserved
+            or address.is_multicast
+            or address.is_unspecified
+        )
+        for address in addresses
     )
 
 
@@ -3598,7 +3635,18 @@ async def remote_media_handler(request: web.Request) -> web.Response:
             async with session.get(
                 url,
                 headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "*/*"},
+                allow_redirects=False,
             ) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    redirect = urllib.parse.urljoin(str(response.url), response.headers.get("Location", ""))
+                    if not _remote_url_allowed(redirect):
+                        return web.Response(status=403, text="redirect not allowed", headers=headers)
+                    async with session.get(
+                        redirect,
+                        headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "*/*"},
+                        allow_redirects=False,
+                    ) as redirected:
+                        response = redirected
                 if response.status >= 400:
                     return web.Response(status=502, text="fetch failed", headers=headers)
                 content_type = (
@@ -3653,8 +3701,20 @@ async def page_handler(request: web.Request) -> web.Response:
     try:
         async with ClientSession(timeout=ClientTimeout(total=20, connect=8)) as session:
             async with session.get(
-                url, headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "text/html,*/*"}
+                url,
+                headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "text/html,*/*"},
+                allow_redirects=False,
             ) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    redirect = urllib.parse.urljoin(str(response.url), response.headers.get("Location", ""))
+                    if not _remote_url_allowed(redirect):
+                        return web.Response(status=403, text="redirect not allowed", headers=headers)
+                    async with session.get(
+                        redirect,
+                        headers={"User-Agent": MEDIA_USER_AGENT, "Accept": "text/html,*/*"},
+                        allow_redirects=False,
+                    ) as redirected:
+                        response = redirected
                 if response.status >= 400:
                     return web.Response(status=502, text="fetch failed", headers=headers)
                 raw = await response.content.read(5 * 1024 * 1024 + 1)

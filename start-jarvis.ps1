@@ -4,7 +4,7 @@
 #
 # Workspace and file access are on D: only (C: is avoided except Windows temp).
 
-$root      = 'D:\jarvis-agent'
+$root      = $PSScriptRoot
 $frontend  = Join-Path $root 'frontend'
 $backend   = Join-Path $root 'backend'
 $dbDir     = Join-Path $root 'db'
@@ -112,7 +112,6 @@ if (-not $faceUp) {
 # --- start face: hands-free, zero clicks -----------------------------------
 # Chrome must be relaunched with these flags — starting a second instance with
 # an existing Chrome running only opens a tab in the old process, ignoring them.
-#   --use-fake-ui-for-media-stream : auto-accept the mic permission prompt
 #   --autoplay-policy=no-user-gesture-required : audio/TTS without a click
 # Stop only our own CDP Chrome — never unrelated browser windows.
 $profile = Join-Path $workspace 'chrome-profile'
@@ -121,7 +120,6 @@ $oldCdp = Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorActi
 foreach ($p in $oldCdp) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 if ($oldCdp) { Start-Sleep -Seconds 1 }
 Start-Process 'C:\Program Files\Google\Chrome\Application\chrome.exe' -ArgumentList @(
-    '--use-fake-ui-for-media-stream',
     '--autoplay-policy=no-user-gesture-required',
     '--no-first-run',
     '--no-default-browser-check',

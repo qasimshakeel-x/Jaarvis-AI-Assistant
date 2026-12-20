@@ -120,6 +120,46 @@ class FaceAuthTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 403)
 
+    async def test_reset_without_session_is_rejected_and_profile_remains(self) -> None:
+        self.auth.store.enroll(PROFILE, [self.embedding] * 5)
+
+        response = await self.client.post(
+            "/face/reset",
+            headers={"Origin": "http://localhost:5173"},
+        )
+
+        self.assertEqual(response.status, 401)
+        self.assertGreater(self.auth.store.status(PROFILE)["samples"], 0)
+
+    async def test_enroll_replace_or_append_without_session_is_rejected(self) -> None:
+        self.auth.store.enroll(PROFILE, [self.embedding] * 5)
+
+        for payload in (
+            {"replace": True, "frames": self.frames},
+            {"append": True, "frames": self.frames},
+        ):
+            with self.subTest(payload=list(payload)):
+                with patch.object(
+                    self.auth, "_extract_vectors", return_value=[self.embedding] * 5
+                ):
+                    response = await self.client.post(
+                        "/face/enroll",
+                        json=payload,
+                        headers={"Origin": "http://localhost:5173"},
+                    )
+                self.assertEqual(response.status, 401)
+
+    def test_lock_fails_closed_on_database_error(self) -> None:
+        with (
+            patch.object(self.auth, "recognition_available", return_value=True),
+            patch.object(
+                self.auth.store,
+                "status",
+                side_effect=RuntimeError("database unavailable"),
+            ),
+        ):
+            self.assertTrue(self.auth.lock_active())
+
     def test_frame_validation_rejects_bad_counts_and_types(self) -> None:
         with self.assertRaisesRegex(ValueError, "between"):
             self.auth._validate_frames({"frames": ["one"]}, 3, 8)

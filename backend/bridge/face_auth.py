@@ -122,12 +122,15 @@ class FaceAuth:
             "0", "off", "false", "no",
         }:
             return False
-        if not self.recognition_available():
-            return False
         try:
-            return self.store.status(PROFILE)["samples"] > 0
+            enrolled = self.store.status(PROFILE)["samples"] > 0
         except Exception:
-            return False
+            return True
+        return enrolled
+
+    def _require_session(self, request: web.Request) -> None:
+        if not self.session_valid(request.cookies.get(FACE_COOKIE_NAME)):
+            raise web.HTTPUnauthorized(text="Face session required.")
 
     def _create_session(self, response: web.Response) -> None:
         token = secrets.token_urlsafe(32)
@@ -349,7 +352,9 @@ class FaceAuth:
             payload = {}
         force = bool(payload.get("replace")) if isinstance(payload, dict) else False
         append = bool(payload.get("append")) if isinstance(payload, dict) else False
-        if self.store.status(PROFILE)["samples"] > 0 and not force and not append:
+        if force or append:
+            self._require_session(request)
+        elif self.store.status(PROFILE)["samples"] > 0:
             raise web.HTTPConflict(
                 text="A face profile already exists. Use Reset Face to re-enroll."
             )
@@ -430,6 +435,7 @@ class FaceAuth:
     async def reset_handler(self, request: web.Request) -> web.Response:
         if not _local_origin(request.headers.get("Origin", "")):
             raise web.HTTPForbidden(text="Local browser origin required.")
+        self._require_session(request)
         self._delete_session(request.cookies.get(FACE_COOKIE_NAME))
         self.store.clear(PROFILE)
         response = web.json_response({"ok": True, "enrolled": False, "authenticated": False, "cleared": True})
