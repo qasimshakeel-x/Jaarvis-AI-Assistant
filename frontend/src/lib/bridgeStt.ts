@@ -1,5 +1,6 @@
 import { BRIDGE_HTTP_URL } from '../config'
 import { getMic } from './audio'
+import { shouldFallbackToLocalStt } from './voicePolicy'
 
 /**
  * Speech recognition through the bridge.
@@ -139,6 +140,7 @@ export function startBridgeMic(
   onUtterance: (text: string) => void,
   getLang: () => string,
   onError: (message: string) => void,
+  onProviderLimit: () => void,
 ): BridgeMic {
   let stopped = false
   let stream: MediaStream | null = null
@@ -173,6 +175,17 @@ export function startBridgeMic(
         body: audio,
         cache: 'no-store',
       })
+      if (shouldFallbackToLocalStt(response.status)) {
+        failures++
+        bridgeSttDiag.failures = failures
+        bridgeSttDiag.error = 'speech provider rate limit reached'
+        bridgeSttDiag.status = 'error'
+        console.warn('[jarvis] bridge speech provider rate limit reached')
+        stop()
+        onError('Bridge STT reached its provider rate limit — switching to local speech recognition.')
+        onProviderLimit()
+        return
+      }
       if (!response.ok) throw new Error(`speech service returned ${response.status}`)
       const data = (await response.json()) as { text?: string }
       const text = String(data.text ?? '').replace(/\s+/g, ' ').trim()

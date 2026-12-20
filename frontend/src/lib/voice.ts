@@ -2,6 +2,10 @@ import { getMic, micLevel } from './audio'
 import { speakingNow } from './tts'
 import {
   afterWake as matchAfterWake,
+  continuesAfterRomanFunctionWord,
+  isEcho,
+  normalizeTranscript,
+  OVERRIDE,
   sttLanguage,
   WAKE,
   wakeCommand,
@@ -159,7 +163,8 @@ function holdFor(text: string): number {
   // An explicit terminator is the speaker telling us they are done.
   if (/[.!?]$/.test(text)) return 0
   if (TRAILS.test(text.trim())) return CONTINUE_MS
-  if (CONTINUES.test(words[words.length - 1])) return CONTINUE_MS
+  const last = words[words.length - 1].toLowerCase()
+  if (CONTINUES.test(last) || continuesAfterRomanFunctionWord(last)) return CONTINUE_MS
   // One or two words is often a complete command ("open chrome", "stop").
   // Keep a small pause, but don't hold it as long as an unfinished sentence.
   if (words.length <= 2 && !OVERRIDE.test(text)) return 450
@@ -240,73 +245,6 @@ function makeAssembler(h: {
 // ---------------------------------------------------------------------------
 // Hearing himself
 // ---------------------------------------------------------------------------
-
-const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9' ]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-/**
- * Short words that must always cut through, even when they collide with what
- * he happens to be saying. Suppressing "stop" because he just said "stop"
- * would be the single most infuriating failure this file could have.
- */
-const OVERRIDE =
-  /\b(stop|wait|jarvis|cancel|enough|quiet|hold on|shut up|never ?mind|forget it|no)\b/i
-
-/**
- * Words too common to be evidence of anything.
- *
- * This set is the difference between a usable filter and an infuriating one.
- * "What about the second one?" is a perfectly ordinary follow-up, and every
- * word in it is likely to appear somewhere in the answer it follows â€” so a
- * naive bag-of-words match suppresses the user's real question as an echo.
- * Only distinctive words count as proof he is hearing himself.
- */
-const STOP = new Set(
-  ('a an the and or but so of to in on at by for with from is are was were be ' +
-    'it its this that these those i you he she we they me him her them my your ' +
-    'our their what which who how why when where do does did can could would ' +
-    'should will shall not no yes if then than as about into over under out up ' +
-    'down one two three first second third now here there just very really got ' +
-    'get have has had say said tell me okay ok well right').split(' '),
-)
-
-/**
- * Is this the microphone hearing the speakers?
- *
- * Compared as bags of words rather than by string distance: the recogniser
- * mangles its own playback badly enough that a substring match rarely holds,
- * but the *words* survive.
- */
-function isEcho(heard: string, spoken: string): boolean {
-  if (!spoken) return false
-  const all = norm(heard).split(' ').filter(Boolean)
-  // A short command always cuts through, even when he happens to be using the
-  // same word. A full sentence does not: the microphone is now transcribed by
-  // the bridge with real accuracy, so his own answer arrives word for word,
-  // and an answer that merely contains "no" must not stop him mid-sentence.
-  if (OVERRIDE.test(heard) && all.length <= 2) return false
-
-  if (!all.length) return true
-
-  const mine = new Set(norm(spoken).split(' '))
-  const content = all.filter((w) => !STOP.has(w))
-
-  // Nothing distinctive was said at all, so there is no strong evidence either
-  // way. Demand a total match before discarding it â€” the cost of dropping a
-  // real question is much higher than the cost of one stray echo getting in.
-  if (content.length < 2) {
-    if (all.length < 2) return false
-    return all.every((w) => mine.has(w))
-  }
-
-  let hits = 0
-  for (const w of content) if (mine.has(w)) hits++
-  return hits / content.length >= 0.6
-}
 
 // ---------------------------------------------------------------------------
 // Diagnostics
@@ -462,6 +400,8 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
   let localMic: { stop: () => void; live: () => boolean } | null = null
   let usingLocal = false
+  let bridgeProviderLimited = false
+  let bridgeUnavailableForPage = false
   /** Which fallback ear is running: the bridge's, or the local ONNX model. */
   let fallbackEngine: 'bridge' | 'whisper' = 'bridge'
   let switchingLocal = false
@@ -570,7 +510,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     let fresh = ''
     interim = ''
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const chunk = e.results[i][0].transcript as string
+      const chunk = normalizeTranscript(e.results[i][0].transcript as string)
       if (e.results[i].isFinal) fresh += chunk
       else interim += chunk
     }
@@ -634,9 +574,10 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
    * results â€” wake detection, guard, echo suppression and assembly included.
    * Only the source of the words changes.
    */
-  const feedLocal = (text: string) => {
+  const feedLocal = (rawText: string) => {
     if (stopped) return
     diag.lastError = ''
+    const text = normalizeTranscript(rawText)
     // A transcript from a recorder is not limited to what someone said: a
     // cough, a door, the tail of his own sentence can come back as one word.
     // Single words are only worth acting on when they are a command.
@@ -670,7 +611,19 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     try {
       const { bridgeSttAvailable, startBridgeMic } = await import('./bridgeStt')
       if (!(await bridgeSttAvailable()) || stopped) return false
-      const mic = startBridgeMic(feedLocal, () => lang, (message) => h.onError(message))
+      const mic = startBridgeMic(
+        feedLocal,
+        () => lang,
+        (message) => h.onError(message),
+        () => {
+          bridgeProviderLimited = true
+          bridgeUnavailableForPage = true
+          localMic?.stop()
+          localMic = null
+          usingLocal = false
+          diag.running = false
+        },
+      )
       // Give the audio graph a moment; a context that never starts is not an
       // ear, and switching away from a working recogniser for it would be a
       // straight downgrade.
@@ -754,7 +707,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     if (usingLocal || switchingLocal || stopped) return
     switchingLocal = true
     try {
-      if (await startBridgeStt()) return
+      if (!bridgeUnavailableForPage && (await startBridgeStt())) return
       if (stopped) return
       if (await startWhisperStt()) return
       // Neither engine came up. Keep the browser recogniser going rather than
@@ -986,6 +939,11 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     const age = Date.now() - startedAt
     const noResults = diag.results === 0
     const abortedCount = diag.errorLog.filter(e => e.code === 'aborted').length
+    if (bridgeProviderLimited && !usingLocal && !switchingLocal) {
+      bridgeProviderLimited = false
+      void switchToLocal()
+      return
+    }
     // Real speech and still not one transcript. Waiting for a run of
     // `no-speech` errors first never fired: Chrome can run for minutes on a
     // silent session and report nothing at all, which left the assistant deaf

@@ -1,6 +1,6 @@
 # JARVIS Project — Skills, Tools & Details
 
-Local, free, Windows voice agent. Urdu input → proper Urdu-script reply (Urdu neural voice). English input → English reply (English neural voice). No key value is stored in this document.
+Local, free, Windows voice agent. Roman Urdu input → Roman Urdu (Latin-script) reply; English input → English reply. Both currently use the English neural TTS voice. No key value is stored in this document.
 
 ## 1. Runtime layout
 
@@ -57,10 +57,10 @@ Health check: `http://localhost:8787/health` · UI: `http://localhost:5173`
 | Skill | Detail |
 |---|---|
 | Wake words | `hello jarvis`, `wake up jarvis`, `suno jarvis`, `جارویس`; sleep: `sleep jarvis`, `so jao jarvis`, `اللہ حافظ`. |
-| Language auto-switch | Roman-Urdu markers (`kya`, `hai`, `ho`, `kaise`, `batao`, `kholo`, `karo`, `se`, `pe`, `bajao`, `chalao`, `salam`, `shukriya`, …) or Urdu script → **proper Urdu-script reply**; pure English → English. Browser search/new-tab/close commands in common English and Roman Urdu are handled directly for lower latency. |
+| Language auto-switch | Roman-Urdu markers or Urdu script → **Roman Urdu reply in Latin script**; pure English → English. Browser search/new-tab/close commands in common English and Roman Urdu are handled directly for lower latency. |
 | Speech input | Chrome Web Speech (`en-GB`) first. On a browser speech-service network error, or zero transcripts for **10s of real mic speech**, lazy local Whisper Tiny (`@huggingface/transformers`) takes over; first utterance downloads ~40 MB if uncached. Both analyser and Whisper retry a suspended audio context after user interaction, and shared mic stream (`getMic()`) avoids stream-stealing. |
 | Guard / barge-in | Wake regex avoids false positives (`jarvis's` removed). In guard mode a substantive utterance interrupts cleanly; `interrupt` carries the ask id so the bridge cancels stale work and tools. |
-| Speech output | Free **Edge** neural voice (`edge-tts`), no key: English **en-GB-RyanNeural**, Urdu **ur-IN-SalmanNeural** (male), rate `-4%`, pitch `-10Hz` to sound calm and JARVIS-like. Windows SAPI (`sapi-tts.ps1`) is the offline fallback; Chrome `speechSynthesis` last resort. Audio cache with 24 MB byte budget, 3 parallel workers. |
+| Speech output | Free **Edge** neural voice (`edge-tts`), no key: **en-GB-RyanNeural** for both English and Roman Urdu (override: `JARVIS_EN_VOICE`), rate `-4%`, pitch `-10Hz`. Windows SAPI (`sapi-tts.ps1`) is the offline fallback; Chrome `speechSynthesis` is used if bridge TTS fails. Audio cache with 24 MB byte budget, 3 parallel workers. |
 | Sound effects | Web Audio cues, synthesized locally; cold-start cues queue and replay once audio is running. Blob URLs and media source nodes are revoked on cancel. |
 
 ## 5. Safety, security and UI

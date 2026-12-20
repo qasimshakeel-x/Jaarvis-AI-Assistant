@@ -471,12 +471,11 @@ Think and reply like an intelligent human across turns:
 
 When the user says an app name, use open_app. For file work use files; spreadsheet edits use excel. For shell work use run_command and respect its approval gate. If a tool fails, say so plainly. Never say a memory, task or change was saved when the tool result says it was not saved, denied or failed; report what actually happened in one short sentence."""
 
-# Whisper only accepts a language code, not a script/style. Biasing it with the
-# assistant name and the Roman-Urdu command words cuts the worst transliteration
-# errors without adding another recognition layer.
+# This short Roman-Urdu example prompt performed best in a same-audio Groq
+# comparison when language detection was left automatic.
 STT_PROMPT = (
-    "Jarvis. Hello Jarvis. Wake up Jarvis. Yes sir, what can I do for you? "
-    "Roman Urdu commands: kholo, band karo, bajao, chalao, batao, yaad rakhna."
+    "Roman Urdu in Latin script: kholo Chrome, YouTube pe Karan Aujla ka gaana "
+    "bajao, aap kaise ho, kya tum mujhe batao."
 )
 
 
@@ -504,19 +503,26 @@ def local_language(text: str) -> str:
         "kro", "krdo", "kyun", "kya", "ma", "mein", "me", "mera", "meri",
         "mujhe", "nahi", "ni", "pe", "par", "raha", "rahi", "rakhna",
         "salam", "se", "shukriya", "suno", "tha", "thi", "tumhe", "yaad",
-        "bajao", "likho", "likh",
+        "bajao", "likho", "likh", "colochrome", "colocro", "ganana",
+        "bajau", "kia", "batau",
     }
     words = set(re.findall(r"[a-z]+", text.lower()))
     strong_roman_command = bool(
         re.search(
             r"\b(?:karo|kro|kar(?:o)?|kr(?:do|dena)?|kardo|krdo|kholo|khol|"
             r"likho|likh|batao|btao|bajao|chalao|band\s+(?:karo|kro)|"
-            r"yaad\s+rakhna|salam|assalam|shukriya)\b",
+            r"yaad\s+rakhna|salam|assalam|shukriya|colochrome|colocro|"
+            r"ganana|bajau|batau)\b",
             text,
             re.IGNORECASE,
         )
     )
-    return "ru" if len(words & roman_words) >= 2 or strong_roman_command else "en"
+    single_roman_kia = words == {"kia"}
+    return (
+        "ru"
+        if single_roman_kia or len(words & roman_words) >= 2 or strong_roman_command
+        else "en"
+    )
 
 
 def browser_intent(text: str) -> list[dict[str, Any]] | None:
@@ -3369,9 +3375,8 @@ async def stt_handler(request: web.Request) -> web.Response:
         return web.Response(status=413, text="utterance too long", headers=headers)
 
     content_type = (request.headers.get("Content-Type") or "audio/webm").split(";")[0]
-    # Only English and Roman Urdu are supported. Both are Latin script, so
-    # Whisper gets one language code and a prompt biased for both.
-    language = "en"
+    # Leave language detection automatic: the measured Roman Urdu prompt was
+    # more accurate without a forced English or Urdu language code.
     boundary = "----jarvisstt" + secrets.token_hex(10)
 
     def field(name: str, value: str) -> bytes:
@@ -3387,7 +3392,6 @@ async def stt_handler(request: web.Request) -> web.Response:
     ).encode("utf-8")
     body += audio + b"\r\n"
     body += field("model", STT_MODEL)
-    body += field("language", language)
     # verbose_json carries the per-segment confidence, which is what makes the
     # hallucination filter below possible.
     body += field("response_format", "verbose_json")
@@ -3415,6 +3419,12 @@ async def stt_handler(request: web.Request) -> web.Response:
                 raw = await response.text()
                 if response.status >= 400:
                     print(f"[jarvis] speech recognition failed: {response.status} {raw[:200]}")
+                    if response.status == 429:
+                        return web.Response(
+                            status=429,
+                            text="speech recognition rate limit reached",
+                            headers=headers,
+                        )
                     return web.Response(
                         status=502, text="speech recognition failed", headers=headers
                     )

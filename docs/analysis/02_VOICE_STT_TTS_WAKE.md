@@ -6,6 +6,10 @@
 - Voice code is still heuristic-heavy (bridge/browser/local STT fallbacks, VAD/echo/wake logic in `voice.ts` / `bridgeStt.ts` / `localStt.ts`). This doc's problem analysis remains mostly relevant.
 - **Not re-verified live:** real microphone, wake accuracy, barge-in, noisy-room behavior, end-to-end latency.
 - `local_language()` still exists in backend (regex-based). TTS rate limit exists (`>=300/min` per IP).
+- Same-audio Groq test on a locally generated reference clip favored a short Roman-Urdu prompt with language auto-detection. The test clip was synthetic, not the user's voice.
+- Fresh `/stt` loopback after bridge restart, using a Windows `System.Speech` synthetic clip, returned `Jarvis, Kolo Chrome, YouTube pe Karan Aujla ka gaana bajao.` The frontend maps the observed `Kolo Chrome` to `Kholo Chrome`; this verifies the endpoint, not the user's microphone.
+- UI failures were Groq `429` responses: the configured Whisper model had reached its daily `100/100` request cap. `GET /stt` only reports that a key is configured, so it still returned `available: true`. The bridge now forwards `429` and the UI falls back to on-device Whisper instead of retrying the exhausted provider.
+- Bridge TTS tests returned HTTP 200. Across two runs, cold generation took 2.34-3.84 s and cached repeats 0.10-0.72 s. Real conversational first-audio latency still needs measurement.
 
 
 Tumhari shikayat: kabhi sunta nahi, TTS/STT ke masle, slow. Neeche asal wajah code se.
@@ -29,8 +33,7 @@ Aur is ke upar: wake word = **transcript par regex** (`WAKE`), echo = **lafzon k
 ## B. Kabhi sunta kyun nahi (asal wajahein)
 
 ### B1. Wake word transcript se pehchana jata hai
-`WAKE` regex mein "jarvis" ke **17 galat spellings** hain: `travis, jervis, harvest, java's, charvis, jarvys...` aur prefix mein `are, sun, bhai`. Ye khud is baat ka saboot hai ke STT "Jarvis" sahi nahi likhta.
-- Nateeja: "Harvest" ya "Travis" bolne se bhi wake ho jata hai (false wake), aur kabhi asli "Jarvis" ka koi aur spelling aa jaye to **chup**.
+`WAKE` accepts the canonical name plus only three narrow spelling variants (`javis`, `jervis`, `jarrus`); `harvest`, `travis` and `java's` do not wake it. The transcript normalizer repairs those three before routing.
 - Chrome cloud service par depend: internet jaye, ya Chrome throttle kare, to bina error ke band (code ke apne comments mein likha hai: "can go silent with no event to catch").
 - Wake word ke liye har waqt audio Google ko jata hai.
 
@@ -45,9 +48,10 @@ Aur is ke upar: wake word = **transcript par regex** (`WAKE`), echo = **lafzon k
 - Jarvis ke bolne ke baad `ECHO_TAIL_MS = 3500`: saade 3 second tak jo tum bolo us par bhi shak.
 - Code ke comments khud maante hain ke browser SpeechRecognition ko AEC (echo cancellation) nahi de sakte, is liye text se kaam chalaya.
 
-### B4. Language galat tareeqe se
-- Roman Urdu / Urdu / English mix tumhari asli boli hai. Chrome `en-GB` Roman Urdu ke liye andaza lagata hai.
-- Backend `/stt` sirf `language=ur` ya `en` bhejta hai (line ~3347), manual "urdu mode"/"english mode" se. Whisper ko `en` bol kar Urdu sunao to ghalat transliteration ya hallucination milta hai.
+### B4. Language aur Roman Urdu
+- Roman Urdu / English mix tumhari asli boli hai. Chrome `en-GB` Roman Urdu ke liye andaza lagata hai.
+- Backend `/stt` ab Whisper ki automatic language detection use karta hai. Same-audio Groq comparison mein `en`/`ur` force karne ke bajaye auto + concise Roman-Urdu prompt behtar raha.
+- Reference audio `System.Speech` se synthesize hua. Is se prompt variants ka controlled comparison milta hai, lekin asli speaker ki accent/accuracy prove nahi hoti.
 - Whisper Tiny (local fallback) Urdu mein bohat kamzor hai.
 
 ### B5. `ScriptProcessorNode` (deprecated) main thread par
@@ -86,9 +90,9 @@ bolna khatam
 |---|---|---|
 | Lambay jawab mein awaaz achanak band / "429" | Purana `_tts_rate`: 30 requests/minute tha. **Current code 300/min** (IP par). | Limit ab 300 hai; session-based limit aur streaming TTS abhi open |
 | Internet par depend | `edge-tts` Microsoft ka ghair-sarkari endpoint hai, kabhi bhi badal/band ho sakta hai | **Piper** (offline, free) ya **Kokoro** primary, edge secondary |
-| Urdu voice `ur-IN-SalmanNeural` | India ka lehja | Pakistani voices try karo: `ur-PK-AsadNeural` / `ur-PK-UzmaNeural`. (`edge-tts --list-voices` se confirm karo) |
+| Roman Urdu / English voice | `_voice_for()` dono ke liye `en-GB-RyanNeural` (override: `JARVIS_EN_VOICE`) chunta hai | Roman-Urdu phrases ko isi voice ke saath sun kar quality test karo; code Urdu voice select nahi karta |
 | Har jumla alag HTTP GET + mp3 decode | `bridgeTts.ts` | Streaming TTS (WebSocket par chunked audio), ya Piper PCM stream |
-| Voice choice sirf "Urdu script hai ya nahi" par | `_voice_for` | Mix jumlon mein code-switch: lafz level par language tag |
+| Cold Edge TTS render network par depend karta hai | `/tts` bridge route | Same short test sentence: cold 2.34-3.84 s; cached 0.10-0.72 s. Browser `system` mode ko machine par reliability/latency test kiye baghair default na banao |
 | SAPI fallback ek PowerShell process har bar | `_render_sapi` | Chhota persistent worker, ya Piper |
 | 3 parallel workers, cache 24 MB / 80 items | Theek hai | Rehne do |
 

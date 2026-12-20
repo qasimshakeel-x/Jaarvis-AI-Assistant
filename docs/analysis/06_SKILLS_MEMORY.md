@@ -24,10 +24,10 @@ Ek skill = **tool calls ki fixed list** with `{placeholders}`:
 - Seeded 9 starter skills.
 
 **Masle**
-1. Ye "macro recorder" hai, skill nahi. Skill ka matlab hai **tareeqa-e-kaar ki hidayat** ("LinkedIn post kaise likhein: tone, length, hashtags"), na ke click ki recording.
+1. Ye **macro/workflow skills** hain, magar instruction-based skills nahi. Agar JARVIS ko tareeqa-e-kaar ki hidayat chahiye ("LinkedIn post kaise likhein: tone, length, hashtags"), wo alag capability hai; `SKILL.md` uska ek mumkin format hai.
 2. Selectors/URLs freeze ho jate hain. Website badli, skill toot gayi.
-3. Auto-learn bina samjhe: 2 baar same 2 tools chalay to "skill" ban jati hai, naam jaise `"browser then files"`. Quantity barhti hai, quality nahi.
-4. Learned skill dobara chale to `execute_tool` seedha chalata hai. Us path par approval/taint nahi (`01_SECURITY`).
+3. Auto-learn bina user review ke repeated workflow save karta hai; lekin auto-learning `AUTO_LEARN_TOOLS` allowlist tak mahdood hai (misal: `"browser then open url"`, files/run_command nahi).
+4. `skill_run` `execute_tool` ko seedha call karta hai aur alag skill-level gate nahi hai. Isay blanket approval/taint bypass kehna durust nahi: `run_command` jaise handlers khud current taint dekh kar approval maangte hain, aur doosre tools ke apne gates rehte hain. Har step ki policy alag verify honi chahiye.
 5. Har skill ka naam + description + params **har request ke prompt mein** jata hai (token bojh).
 6. 4 tools (`skill_create/list/run/delete`) schema mein hamesha, jis se tool count aur confusion barhta hai.
 
