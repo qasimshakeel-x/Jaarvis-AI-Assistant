@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,9 +33,9 @@ class LanguageIntentTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(local_language(phrase), "ru")
 
-    def test_english_and_urdu_script_remain_distinct(self) -> None:
+    def test_only_two_latin_script_modes_exist(self) -> None:
         self.assertEqual(local_language("Open a new tab and search YouTube"), "en")
-        self.assertEqual(local_language("اردو میں یوٹیوب کھولو"), "ur")
+        self.assertEqual(local_language("اردو میں یوٹیوب کھولو"), "ru")
 
 
 class LocalLanguageTests(unittest.IsolatedAsyncioTestCase):
@@ -44,7 +45,8 @@ class LocalLanguageTests(unittest.IsolatedAsyncioTestCase):
 
         answer, tools = await local_turn("kya haal hai", collect)
 
-        self.assertIn("میں مکمل", answer)
+        self.assertIn("Main poori tarah", answer)
+        self.assertFalse(re.search(r"[\u0600-\u06ff]", answer))
         self.assertEqual(tools, [])
 
 
@@ -289,7 +291,7 @@ class DirectBrowserCommandTests(unittest.IsolatedAsyncioTestCase):
             {"action": "search", "text": "youtube", "submit": "false"}
         )
         chat.assert_not_awaited()
-        self.assertIn("موجودہ ٹیب", websocket.frames[0]["delta"])
+        self.assertIn("Mojooda tab", websocket.frames[0]["delta"])
         self.assertEqual(websocket.frames[-1]["type"], "done")
 
     async def test_failed_direct_browser_action_falls_back_to_the_brain(self) -> None:

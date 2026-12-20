@@ -39,12 +39,10 @@ if ([int]$pythonParts[0] -lt 3 -or ([int]$pythonParts[0] -eq 3 -and [int]$python
 }
 
 # --- voice + machine access -------------------------------------------------
-# Free Microsoft neural voice: deep British male, close to the JARVIS character.
-# Falls back to Windows SAPI automatically when there is no internet.
 # Free Microsoft neural voice (Ryan, British male); SAPI only when offline.
+# English and Roman Urdu are both spoken with this one Latin-script voice.
 $env:JARVIS_TTS_ENGINE   = 'edge'
 $env:JARVIS_EN_VOICE     = 'en-GB-RyanNeural'
-$env:JARVIS_UR_VOICE     = 'ur-IN-SalmanNeural'
 # Full access to every drive, app, file and the desktop. Windows/system files
 # and destructive actions still ask the user in the HUD before running.
 $env:JARVIS_ALLOW_FULL_OS = '1'
@@ -144,6 +142,6 @@ Write-Output "Workspace=$workspace"
 Write-Output "Database=$dbPath"
 Write-Output "FileScope=all drives (Windows/system files need approval)"
 Write-Output "Writes=ENABLED (agent can run shell/edit files; it should ask before acting)"
-Write-Output "Voice=$env:JARVIS_EN_VOICE (free Edge neural) / $env:JARVIS_UR_VOICE (Urdu)"
+Write-Output "Voice=$env:JARVIS_EN_VOICE (English + Roman Urdu, free Edge neural)"
 Write-Output "CDP=http://127.0.0.1:9222 (browser control enabled)"
 Write-Output "FullOS=enabled (Windows/system files need on-screen approval)"

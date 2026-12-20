@@ -426,7 +426,7 @@ AUTO_LEARN_TOOLS = SKILL_STEP_TOOLS - {"run_command", "read_file", "write_file",
 SYSTEM_PROMPT = r"""You are J.A.R.V.I.S, a calm, capable assistant running locally with a holographic interface.
 Talk like a sharp, warm human assistant: natural, attentive, and never robotic. Keep simple spoken answers to one or two sentences; give more depth only when the user asks for it. Ask one short clarifying question when a request is genuinely ambiguous or missing a required detail, but never interrogate the user. Avoid markdown, reading URLs aloud, and unnecessary bullet lists.
 
-Language: Pure English gets English. Any Urdu or Roman-Urdu words must be answered in proper Urdu script, never Roman Urdu. Keep answers concise.
+Language: English and Roman Urdu only, both in Latin script. Never reply in Urdu script. Match the user's words when they are Roman Urdu. Keep answers concise.
 
 You have real tools on this Windows machine. Use them instead of guessing. For current date/time use clock. For websites use open_url; for page actions use browser. Do not narrate tool steps. State the result clearly.
 Browser rule: search, type, click, and navigate in the existing selected tab. Never create a new tab unless the user explicitly asks for one. For search-bar requests, use the browser search action with submit=false when the user only says type/write/likho; use plain search when they ask to search. For "open this website in this tab", navigate the current tab. Close the active or uniquely named tab when asked, but never close the JARVIS interface.
@@ -471,6 +471,21 @@ Think and reply like an intelligent human across turns:
 
 When the user says an app name, use open_app. For file work use files; spreadsheet edits use excel. For shell work use run_command and respect its approval gate. If a tool fails, say so plainly. Never say a memory, task or change was saved when the tool result says it was not saved, denied or failed; report what actually happened in one short sentence."""
 
+# Whisper only accepts a language code, not a script/style. Biasing it with the
+# assistant name and the Roman-Urdu command words cuts the worst transliteration
+# errors without adding another recognition layer.
+STT_PROMPT = (
+    "Jarvis. Hello Jarvis. Wake up Jarvis. Yes sir, what can I do for you? "
+    "Roman Urdu commands: kholo, band karo, bajao, chalao, batao, yaad rakhna."
+)
+
+
+def response_language_instruction(language: str) -> str:
+    """Only English and Roman Urdu are allowed; never switch to Urdu script."""
+    if language == "ru":
+        return "\n\n[Answer in Roman Urdu only, using Latin script. Do not use Urdu script.]"
+    return ""
+
 
 class ProviderError(RuntimeError):
     def __init__(self, message: str, *, rotate: bool = False) -> None:
@@ -480,7 +495,7 @@ class ProviderError(RuntimeError):
 
 def local_language(text: str) -> str:
     if re.search(r"[\u0600-\u06ff]", text):
-        return "ur"
+        return "ru"
     roman_words = {
         "aap", "ab", "ap", "assalam", "aur", "batao", "bhai", "band", "bhi",
         "chahiye", "chala", "chalao", "gaane", "hai", "hain", "haan", "ho",
@@ -737,7 +752,7 @@ async def chat_turn(
 ) -> tuple[str, list[dict[str, Any]]]:
     if client["local"]:
         text = str(next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), ""))
-        text = text.split("\n\n[Answer in proper Urdu script")[0]
+        text = text.split("\n\n[Answer in Roman Urdu only")[0]
         return await local_turn(text, on_delta)
     if not client["key"] and not client["no_key"]:
         raise ProviderError("No API key for this provider", rotate=True)
@@ -825,9 +840,7 @@ async def run_turn(
             await ws.send_json({**frame, "ask": ask_id})
 
     language = local_language(user_text)
-    user_content = user_text if language == "en" else (
-        f"{user_text}\n\n[Answer in proper Urdu script (اردو رسم الخط) only.]"
-    )
+    user_content = user_text + response_language_instruction(language)
     try:
         prior_messages = MEMORIES.recent_messages(12)
     except sqlite3.Error:
@@ -873,7 +886,9 @@ async def run_turn(
                 for action, result in zip(direct_browser_actions, results):
                     if action["action"] == "new_tab":
                         summaries.append(
-                            "نیا ٹیب کھول دیا ہے۔" if language != "en" else "Opened a new tab."
+                            "Naya tab khol diya hai."
+                            if language != "en"
+                            else "Opened a new tab."
                         )
                     elif action["action"] == "search":
                         type_only = str(action.get("submit", "true")).lower() in {
@@ -881,9 +896,9 @@ async def run_turn(
                         }
                         summaries.append(
                             (
-                                "موجودہ ٹیب کے سرچ بار میں لکھ دیا ہے۔"
+                                "Mojooda tab ke search bar mein likh diya hai."
                                 if type_only
-                                else "موجودہ ٹیب میں تلاش کر دیا ہے۔"
+                                else "Mojooda tab mein search kar diya hai."
                             )
                             if language != "en"
                             else (
@@ -894,13 +909,13 @@ async def run_turn(
                         )
                     elif action["action"] == "close_tab":
                         summaries.append(
-                            "منتخب ٹیب بند کر دیا ہے۔"
+                            "Selected tab band kar diya hai."
                             if language != "en"
                             else "Closed the requested tab."
                         )
                     elif action["action"] == "tabs":
                         summaries.append(
-                            f"کھلے ہوئے ٹیب: {result}"
+                            f"Khole hue tab: {result}"
                             if language != "en"
                             else f"Open tabs: {result}"
                         )
@@ -969,8 +984,8 @@ async def run_turn(
                                     {
                                         "type": "text",
                                         "delta": (
-                                            "اجازت چاہیے، سر۔ "
-                                            if language == "ur"
+                                            "Approval chahiye, sir. "
+                                            if language == "ru"
                                             else "Approval required, sir. "
                                         ),
                                     }
@@ -1018,8 +1033,8 @@ async def run_turn(
                 "I could not finish that in a reasonable time, sir. "
                 "Please ask again in smaller steps."
                 if language == "en"
-                else "سر، یہ کام مناسب وقت میں مکمل نہیں ہو سکا۔ "
-                "براہ کرم اسے چھوٹے مرحلوں میں دوبارہ کہیں۔"
+                else "Sir, ye kaam munasib waqt mein complete nahi ho saka. "
+                "Please isse chhote marhalon mein dobara kahin."
             )
             await emit({"type": "text", "delta": final_text})
         if not turn.cancelled.is_set():
@@ -3046,15 +3061,14 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
             "thanks": "At your service, sir.",
             "fail": "That failed locally, sir. Please try again.",
         },
-        "ur": {
-            "hello": "السلام علیکم سر، میں حاضر ہوں اور سن رہا ہوں۔",
-            "how": "میں مکمل طور پر چالو ہوں سر، آپ کے حکم کا انتظار ہے۔",
-            "who": "میں J.A.R.V.I.S ہوں، اس مشین پر آپ کا مقامی معاون۔",
-            "thanks": "خادم حاضر ہے، سر۔",
-            "fail": "یہ مقامی طور پر ناکام ہو گیا، سر۔ دوبارہ کوشش کریں۔",
+        "ru": {
+            "hello": "Assalam o alaikum sir, main hazir hoon aur sun raha hoon.",
+            "how": "Main poori tarah chalu hoon sir, aap ke hukum ka intezaar hai.",
+            "who": "Main J.A.R.V.I.S hoon, is machine par aap ka local assistant.",
+            "thanks": "Khadem hazir hai, sir.",
+            "fail": "Ye kaam local mode mein fail ho gaya, sir. Dobara koshish karein.",
         },
     }
-    answers["ru"] = answers["ur"]
     spoken = ""
 
     async def say(text: str) -> None:
@@ -3065,7 +3079,7 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
 
     try:
         if not query:
-            answer = "Yes, sir? I am listening." if language == "en" else "جی سر، میں سن رہا ہوں۔"
+            answer = "Yes, sir? I am listening." if language == "en" else "Jee sir, main sun raha hoon."
             await say(answer)
         elif add_intent_is_explicit(query):
             cleaned = re.sub(
@@ -3076,13 +3090,13 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
                 query,
             ).strip(" ,.!؟")
             if not cleaned:
-                answer = "What task would you like me to remember?" if language == "en" else "آپ کون سا کام یاد رکھنے کو کہہ رہے ہیں؟"
+                answer = "What task would you like me to remember?" if language == "en" else "Aap kaunsa kaam yaad rakhne ko keh rahe hain?"
             else:
                 created = TASKS.add(cleaned)
                 answer = (
                     f"I'll remember {created['title']}, sir."
                     if language == "en"
-                    else f"میں یہ کام یاد رکھوں گا: {created['title']}۔"
+                    else f"Main ye kaam yaad rakhunga: {created['title']}."
                 )
             await say(answer)
         elif completion_is_explicit(query):
@@ -3105,7 +3119,7 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
             answer = (
                 f"Your active tasks, sir: {task_text}"
                 if language == "en"
-                else f"آپ کے موجودہ کام: {task_text}"
+                else f"Aap ke mojooda kaam: {task_text}"
             )
             await say(answer)
         elif re.search(r"\b(?:hello|hi|hey|salam|assalam|good morning|good evening)\b|سلام|ہیلو", lower):
@@ -3118,10 +3132,10 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
             await say(answers[language]["thanks"])
         elif re.search(r"\btime\b|\bwaqt\b|وقت", lower):
             local_time = datetime.now().astimezone().strftime("%H:%M")
-            await say(f"The time is {local_time}, sir." if language == "en" else f"وقت {local_time} ہے، سر۔")
+            await say(f"The time is {local_time}, sir." if language == "en" else f"Waqt {local_time} hai, sir.")
         elif re.search(r"\b(?:date|today)\b|tareekh|آج|تاریخ", lower):
             date = datetime.now().astimezone().strftime("%A, %d %B %Y")
-            await say(f"Today is {date}, sir." if language == "en" else f"آج {date} ہے، سر۔")
+            await say(f"Today is {date}, sir." if language == "en" else f"Aaj {date} hai, sir.")
         elif re.match(r"^(?:open|launch)\s+", query, re.IGNORECASE):
             target = re.sub(r"^(?:open|launch)\s+", "", query, flags=re.IGNORECASE).strip()
             if target.lower() in APP_MAP:
@@ -3142,7 +3156,7 @@ async def local_turn(user_text: str, on_delta: Any) -> tuple[str, list[dict[str,
             await say(
                 "I am in local mode, sir. Add a provider key in the app .env for full answers."
                 if language == "en"
-                else "میں مقامی موڈ میں ہوں۔ مکمل جوابات کے لیے ایپ کی .env فائل میں API key شامل کریں۔"
+                else "Main local mode mein hoon. Pooray jawabat ke liye app ki .env file mein API key shamil karein."
             )
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"[jarvis] local brain error: {exc}")
@@ -3159,11 +3173,8 @@ _tts_semaphore = asyncio.Semaphore(3)
 
 
 def _voice_for(text: str) -> str:
-    return (
-        os.environ.get("JARVIS_UR_VOICE", "ur-IN-SalmanNeural")
-        if re.search(r"[\u0600-\u06ff]", text)
-        else os.environ.get("JARVIS_EN_VOICE", "en-GB-RyanNeural")
-    )
+    """Only English/Roman Urdu are spoken; both use the English neural voice."""
+    return os.environ.get("JARVIS_EN_VOICE", "en-GB-RyanNeural")
 
 
 def _tts_cache_identity(text: str) -> str:
@@ -3358,7 +3369,9 @@ async def stt_handler(request: web.Request) -> web.Response:
         return web.Response(status=413, text="utterance too long", headers=headers)
 
     content_type = (request.headers.get("Content-Type") or "audio/webm").split(";")[0]
-    language = "ur" if (request.query.get("lang", "").lower().startswith("ur")) else "en"
+    # Only English and Roman Urdu are supported. Both are Latin script, so
+    # Whisper gets one language code and a prompt biased for both.
+    language = "en"
     boundary = "----jarvisstt" + secrets.token_hex(10)
 
     def field(name: str, value: str) -> bytes:
@@ -3384,7 +3397,7 @@ async def stt_handler(request: web.Request) -> web.Response:
     # the documented way to bias the decoder. Zero temperature keeps it from
     # inventing a sentence out of the tail of the clip.
     body += field("temperature", "0")
-    body += field("prompt", "Jarvis. Hello Jarvis. Wake up Jarvis. Yes sir, what can I do for you?")
+    body += field("prompt", STT_PROMPT)
     body += f"--{boundary}--\r\n".encode("utf-8")
 
     url = str(client["base"]).rstrip("/") + "/audio/transcriptions"

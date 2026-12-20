@@ -1,6 +1,11 @@
-import { STT_LANG } from '../config'
 import { getMic, micLevel } from './audio'
 import { speakingNow } from './tts'
+import {
+  afterWake as matchAfterWake,
+  sttLanguage,
+  WAKE,
+  wakeCommand,
+} from './voicePolicy'
 
 /**
  * The voice loop.
@@ -79,23 +84,12 @@ const WAKE_DEBOUNCE = 1500
  * used to be silently discarded, so the wake word "just didn't work" with no
  * indication why. Better a rare false wake than a name that does not answer.
  */
-const WAKE =
-  /\b(?:hello|wake\s*up|wakeup|hey|hi|ok|okay|yo|suno|sun|jago|jag|are|bhai)?\s*(?:jarvis|jarvys|jervis|travis|jarviss|java's|jarv|harvis|harvest|javis|charvis|darvis|jarvus|jerves|jarvais|jarves|chavis)\b(?!'s)|جارویس|جاروس/i
-
-/** Voice-only stand-down, in all three languages. */
+/** Voice-only stand-down. */
 const STANDBY =
   /\b(?:sleep|bye|goodbye|good\s*night|shut\s*down|power\s*down|stand\s*down|so\s*jao|so\s*jaa|sone\s*do|allah\s*hafiz|khuda\s*hafiz)\b|سو\s*جاؤ|اللہ\s*حافظ|خدا\s*حافظ/i
 
 /** Everything after the wake phrase, which is usually the actual command. */
-function afterWake(text: string): string {
-  const m = WAKE.exec(text)
-  if (!m) return ''
-  return text
-    .slice(m.index + m[0].length)
-    .replace(/^[\s,.:;!?-]+/, '')
-    .replace(/^(?:suno|sun|jago|jag|are|bhai)\b[\s,.:;!?-]*/i, '')
-    .trim()
-}
+const afterWake = matchAfterWake
 
 // ---------------------------------------------------------------------------
 // Assembling one utterance out of several segments
@@ -464,7 +458,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let barged = false
   let lastWake = 0
   let lastAlive = Date.now()
-  let lang = STT_LANG
+  let lang = sttLanguage('')
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
   let localMic: { stop: () => void; live: () => boolean } | null = null
   let usingLocal = false
@@ -539,23 +533,17 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     diag.heardAt = Date.now()
         if (mode === 'wake') {
       assemble.cancel()
-      if (WAKE.test(text) && Date.now() - lastWake > WAKE_DEBOUNCE) {
+      const command = wakeCommand(text)
+      if (command !== null && Date.now() - lastWake > WAKE_DEBOUNCE) {
         lastWake = Date.now()
         diag.wakes++
         diag.dropped = ''
         diag.accepted++
-        h.onWake(STANDBY.test(text) ? text : afterWake(text))
+        h.onWake(STANDBY.test(text) ? text : command)
       } else {
-        // Fallback: wake word not detected, but speech was heard.
-        // Accept as command so assistant never feels deaf.
-        const cleaned = text.trim()
-        if (cleaned.split(/\s+/).filter(Boolean).length >= 1) {
-          diag.dropped = ''
-          diag.accepted++
-          h.onWake(cleaned)
-        } else {
-          drop(`heard "${text.slice(-40)}" - not his name`)
-        }
+        // No real wake word: stay asleep. Treating any speech as a command is
+        // what made "harvest" / "travis" trigger JARVIS.
+        drop(`heard "${text.slice(-40)}" - not his name`)
       }
       return
     }
@@ -1044,11 +1032,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     },
     live: () => (usingLocal ? Boolean(localMic?.live()) : running),
     setLanguage: (next: string) => {
-      const wanted = /^(ur|ur-pk|urdu)$/i.test(next)
-        ? 'ur-PK'
-        : /^(en|en-gb|english|roman)$/i.test(next)
-          ? 'en-GB'
-          : next
+      const wanted = sttLanguage(next)
       if (wanted === lang) return
       lang = wanted
       touch()

@@ -83,9 +83,9 @@ function to16k(input: Float32Array, sampleRate: number): Float32Array {
   return out
 }
 
-/** Whisper language hint. English mode also covers Roman Urdu. */
-function whisperLanguage(lang: string): string {
-  return /^(ur|ur-pk|urdu)$/i.test(lang) ? 'urdu' : 'english'
+/** One speech mode only: English, which also covers Roman Urdu. */
+function whisperLanguage(_lang: string): string {
+  return 'english'
 }
 
 export async function transcribeLocal(

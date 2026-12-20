@@ -356,26 +356,13 @@ export default function App() {
       return
     }
 
-    // Recognise spoken Urdu with the Urdu model as soon as the user asks for
-    // it (or writes in Urdu script). The bridge answers every Urdu input in
-    // proper Urdu script, which the neural Urdu voice reads naturally.
-    if (/[\u0600-\u06FF]/.test(text) ||
-        /\burdu\s*(?:mein|main)?\s*(?:jawab|answer|reply|bolo|speak|batao|batayein)\b/i.test(text)) {
-      voice.current?.setLanguage('ur-PK')
-    } else if (/^\s*(?:english|angrezi)\s+(?:mode|please|karo|kar do)?\s*$/i.test(text)) {
+    // English and Roman Urdu share one Latin-script speech mode. There is no
+    // Urdu-script mode to switch into; "roman urdu" is still this same mode.
+    if (/\b(?:roman\s*urdu|urdu\s*mode|urdu\s*on|english\s*mode|english\s*on)\b/i.test(text)) {
+      const roman = /roman|urdu/i.test(text)
       voice.current?.setLanguage('en-GB')
-    }
-
-    // Speech-recognition language can also be changed by voice. English mode
-    // covers Roman Urdu; Urdu mode recognises spoken Urdu in its own script.
-    if (
-      /\b(?:urdu\s*mode|urdu\s*on|english\s*mode|english\s*on|roman\s*urdu)\b/i.test(text) ||
-      /اردو\s*موڈ|انگریزی\s*موڈ/.test(text)
-    ) {
-      const toUrdu = /urdu|اردو/i.test(text)
-      voice.current?.setLanguage(toUrdu ? 'ur-PK' : 'en-GB')
       const spk = createSpeaker()
-      spk.say(toUrdu ? 'اردو موڈ آن ہے، سر۔' : 'English mode on, sir.')
+      spk.say(roman ? 'Roman Urdu mode on, sir.' : 'English mode on, sir.')
       void spk.end()
       listen(AWAIT_SPEECH_MS)
       return

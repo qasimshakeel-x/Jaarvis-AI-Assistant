@@ -30,10 +30,6 @@ export const BRIDGE_HTTP_URL =
   str(import.meta.env.VITE_BRIDGE_HTTP_URL) ??
   (typeof location === 'undefined' ? 'http://localhost:5173' : location.origin)
 
-/** Speech recognition language. en-GB handles English and Roman Urdu;
- *  ur-PK is for spoken Urdu. Change it anytime with "urdu mode" / "english mode". */
-export const STT_LANG = str(import.meta.env.VITE_STT_LANG) ?? 'en-GB'
-
 export const TTS_ENGINE: 'bridge' | 'system' = choice(
   'VITE_TTS_ENGINE',
   import.meta.env.VITE_TTS_ENGINE,
